@@ -31,6 +31,7 @@ It is assumed that CUDA 13.0 is installed; otherwise, consider replacing 'cu130'
 Create a virtual environment, activate it, and run the following command to install all the project dependencies:
 ```bash
 python -m pip install --upgrade pip
+rm -rf db
 pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu130
 MAX_JOBS=4 NVCC_THREADS=1 pip install -r req-no-isolation.txt --no-build-isolation --no-cache -v --extra-index-url https://download.pytorch.org/whl/cu130
 ```
