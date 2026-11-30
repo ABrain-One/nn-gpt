@@ -1,7 +1,4 @@
-"""
-Validates LLM outputs for the dataset-comparison classification task.
-No NN training — just checks if the predicted dataset name matches ground truth.
-"""
+"""Validate the LLM's selected dataset against the normalized-accuracy target."""
 import json, os
 from pathlib import Path
 import pandas as pd
@@ -44,8 +41,8 @@ def extract_answer(llm_output: str, valid_datasets: list) -> str | None:
 
 def evaluate_epoch(models_base_dir: Path) -> dict:
     """
-    Scan all B* directories, compare LLM answer to ground truth better_dataset.
-    Writes classification_eval.json per model and returns aggregate stats.
+    Compare each selected dataset with the database-derived best_dataset target.
+    Writes one evaluation result per model and returns aggregate exact-match stats.
     """
     results = []
 
@@ -58,10 +55,10 @@ def evaluate_epoch(models_base_dir: Path) -> dict:
         df_file  = model_dir / 'dataframe.df'
 
         if not out_file.exists():
-            print(f'  [ClassificationEval] No output file for {model_id}, skipping.')
+            print(f'  [DatasetSelectionEval] No output file for {model_id}, skipping.')
             continue
         if not df_file.exists():
-            print(f'  [ClassificationEval] No dataframe.df for {model_id}, skipping.')
+            print(f'  [DatasetSelectionEval] No dataframe.df for {model_id}, skipping.')
             continue
 
         try:
@@ -78,36 +75,70 @@ def evaluate_epoch(models_base_dir: Path) -> dict:
             llm_output   = raw_output.strip()
             origdf       = pd.read_pickle(df_file)
             ground_truth = origdf.get('better_dataset')
-            dataset_1    = origdf.get('dataset')
-            dataset_2    = origdf.get('dataset_2')
-
-            valid     = [d for d in [dataset_1, dataset_2] if d]
+            dataset_list = origdf.get('datasets')
+            valid = [
+                dataset.strip()
+                for dataset in str(dataset_list or '').split(',')
+                if dataset.strip()
+            ]
             predicted = extract_answer(llm_output, valid)
             correct   = bool(predicted and ground_truth and predicted == ground_truth)
+
+            # How good was the chosen dataset? 1.0 = the best one, 0.0 = no valid answer.
+            scores = origdf.get('candidate_scores')
+            selected_norm_acc = 0.0
+            if isinstance(scores, dict) and predicted in scores:
+                best_norm_acc = max(s['normalized_accuracy'] for s in scores.values())
+                if best_norm_acc > 0:
+                    selected_norm_acc = scores[predicted]['normalized_accuracy'] / best_norm_acc
 
             per_model = {
                 'model_id':     model_id,
                 'predicted':    predicted,
                 'ground_truth': ground_truth,
                 'correct':      correct,
-                'dataset_1':    dataset_1,
-                'dataset_2':    dataset_2,
+                'selected_vs_best': round(selected_norm_acc, 4),
+                'datasets':     valid,
                 'raw_output':   llm_output[:200] if llm_output else '',
             }
             results.append(per_model)
 
-            with open(model_dir / 'classification_eval.json', 'w') as f:
+            with open(model_dir / 'dataset_selection_eval.json', 'w') as f:
                 json.dump(per_model, f, indent=4)
 
             status = '✓' if correct else '✗'
-            print(f'  [{status}] {model_id}: predicted={predicted!r}  truth={ground_truth!r}')
+            print(
+                f'  [{status}] {model_id}: predicted={predicted!r}  truth={ground_truth!r}  '
+                f'selected/best={selected_norm_acc:.3f}'
+            )
 
         except Exception as e:
-            print(f'  [ClassificationEval] Error for {model_id}: {e}')
+            print(f'  [DatasetSelectionEval] Error for {model_id}: {e}')
 
     total    = len(results)
     n_correct = sum(1 for r in results if r['correct'])
     accuracy = n_correct / total if total > 0 else 0.0
 
-    print(f'\n  [ClassificationEval] Accuracy: {n_correct}/{total} = {accuracy:.3f}')
-    return {'accuracy': accuracy, 'correct': n_correct, 'total': total, 'results': results}
+    mean_selected_vs_best = (
+        sum(r['selected_vs_best'] for r in results) / total if total > 0 else 0.0
+    )
+
+    # accuracy           = share of networks where the LLM picked exactly the best dataset
+    # selected_vs_best   = normalized accuracy of the picked dataset / that of the best dataset,
+    #                      averaged (1.0 = always best; a near miss still gets partial credit)
+    print(
+        f'\n  [DatasetSelectionEval] Exact-match selection rate: '
+        f'{n_correct}/{total} = {accuracy:.3f}'
+    )
+    print(
+        f'  [DatasetSelectionEval] Mean normalized accuracy of selected / best dataset: '
+        f'{mean_selected_vs_best:.3f}'
+    )
+    return {
+        'accuracy': accuracy,
+        'dataset_selection_accuracy': accuracy,
+        'mean_selected_vs_best': mean_selected_vs_best,
+        'correct': n_correct,
+        'total': total,
+        'results': results,
+    }

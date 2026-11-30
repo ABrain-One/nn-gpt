@@ -13,7 +13,7 @@ from tqdm import tqdm
 from transformers import PreTrainedTokenizerBase
 
 from ab.gpt.util.prompt.Prompt import Prompt
-from ab.gpt.util.data.lemur_enrichment import patch_join_nn_query, enrich_dataframe
+from ab.gpt.util.data.DatasetCompareBuilder import build_dataset_selection_data
 from ab.gpt.util.Util import evaluate_delimited_formulas
 from ab.gpt.util.Const import DEFAULT_DATASET, DEFAULT_NN_PREFIXES
 
@@ -440,13 +440,12 @@ class NNGenPrompt(Prompt):
                 )
             print(
                 f"[RUN] Fetched {len(data)} PyTorch runtime records for key: {key}")
+        elif key_dict.get('dataset_collection'):
+            # Dataset selection: one row per network with all its datasets,
+            # target = dataset with the highest normalized accuracy.
+            data = build_dataset_selection_data(key_dict)
+            print(f"[STAT] Prepared {len(data)} dataset selection prompts from database")
         else:
-            # for classification tasks: Patch LEMUR's join query before the data call so that dataset_2
-            # and its siblings appear in the result set.
-
-            classification = use_join and key_dict.get('output_type') == 'classification'
-            if classification:
-                patch_join_nn_query()  # TODO: Generalize for all scenarios - SQL query implementation in the NN Dataset project
             min_accuracy = key_dict.get('min_accuracy')
             data = lemur.data(
                 only_best_accuracy=only_best_accuracy,
@@ -460,10 +459,6 @@ class NNGenPrompt(Prompt):
             )
             if min_accuracy is not None:
                 print(f"[ACCFILTER] min_accuracy={min_accuracy}: {len(data)} rows for key: {key}")
-            # For classification tasks, enrich the DataFrame with normalised
-            # accuracy and dataset-metadata columns needed for the prompt.
-            if classification:
-                enrich_dataframe(data)  # TODO: Generalize for all scenarios based on the formula implementation (see evaluate_delimited_formulas(..))
             print(f"[STAT] Fetched {len(data)} records from STAT table for key: {key}")
         # ==========================================================
 
@@ -516,7 +511,7 @@ class NNGenPrompt(Prompt):
                 para_dict['nn_code'] = para_dict['nn_code'][:nn_code_max_chars]
 
             # Inject columns referenced in the output template but absent from input_list
-            if key_dict.get('output_type') == 'classification' and output_template:
+            if output_template:
                 for col in row.index:
                     if f'{{{col}}}' in output_template and col not in para_dict:
                         para_dict[col] = row[col]
@@ -535,7 +530,19 @@ class NNGenPrompt(Prompt):
             )
 
             # ========== PRINT FOR VERIFICATION (AFTER response EXISTS) ==========
-            if len(dataframe) < 10:
+            if key_dict.get('output_type') == 'dataset_selection':
+                if len(dataframe) < 3:
+                    shown = emitted[0]
+                    if isinstance(full_nn_code, str) and isinstance(para_dict.get('nn_code'), str) and para_dict['nn_code']:
+                        shown = shown.replace(para_dict['nn_code'], f"[nn_code: {len(para_dict['nn_code'])} chars]")
+                    print(f"\n[EXAMPLE {len(dataframe) + 1}] {row.get('nn', '')}")
+                    print(f"SYSTEM:\n{system_text}")
+                    print(f"PROMPT:\n{shown}")
+                    print(f"EXPECTED OUTPUT: {emitted[2]}")
+                    if 'score_summary' in row:
+                        print(f"INTERNAL SCORES (not in prompt):\n{row['score_summary']}")
+                    print("-" * 60, flush=True)
+            elif len(dataframe) < 10:
                 print(f"\n[EXAMPLE {len(dataframe)+1}]:")
                 print(f"SYS: {system_text}")
                 print(f"USER: {emitted[0][:1000]}...")
