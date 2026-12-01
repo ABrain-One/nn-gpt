@@ -38,17 +38,20 @@ def _fix_f_import(code: str):
     return code, 'added import torch.nn.functional as F'
 
 
+#: A whole line "a, b, c = in_shape" (parentheses optional but paired; only a comment may follow).
+_IN_SHAPE_3 = re.compile(
+    r'^([ \t]*)(\()?[ \t]*(\w+)[ \t]*,[ \t]*(\w+)[ \t]*,[ \t]*(\w+)[ \t]*(?(2)\))[ \t]*=[ \t]*in_shape(?=[ \t]*(?:#|$))',
+    re.M,
+)
+
+
 def _fix_in_shape_unpack(code: str):
-    # Matches: optional leading whitespace, optional parens, exactly 3 names, = in_shape
-    pattern = r'(\s+)\(?\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\)?\s*=\s*in_shape'
-    m = re.search(pattern, code)
-    if m is None:
+    # Code that branches on the length may unpack 3 names correctly: leave it alone.
+    if re.search(r'len\(\s*in_shape\s*\)\s*==', code):
         return code, None
-    indent = m.group(1)
-    c, h, w = m.group(2), m.group(3), m.group(4)
-    old = m.group(0)
-    new = f'{indent}_, {c}, {h}, {w} = in_shape'
-    return code.replace(old, new, 1), f'fixed 3-var in_shape unpack -> (_, {c}, {h}, {w})'
+    new, n = _IN_SHAPE_3.subn(
+        lambda m: f'{m.group(1)}_, {m.group(3)}, {m.group(4)}, {m.group(5)} = in_shape', code)
+    return new, (f'fixed 3-var in_shape unpack ({n}x)' if n else None)
 
 
 def _entry_signature(node) -> bool:
