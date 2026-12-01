@@ -28,8 +28,10 @@ faiss-cpu>=1.14.3
 datasketch>=1.6.5
 langgraph>=1.2.16
 
-# nn-dataset>=2.2.11
-nn-dataset @ git+https://github.com/ABrain-One/nn-dataset@main
+torchao>=0.18.0 # TODO move to nn-dataset
+mslk==1.3.0 # TODO move to nn-dataset
+nn-dataset>=2.2.14
+# nn-dataset @ git+https://github.com/ABrain-One/nn-dataset@main
 
 nn-rank>=1.0.2
 nn-rag>=2.2.4
