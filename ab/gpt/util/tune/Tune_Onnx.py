@@ -425,9 +425,11 @@ def nn_gen(epoch, out_path, chat_bot, conf_keys, nn_train_epochs, prompt_dict, t
         nn_code_max_chars = key_config.get('nn_code_max_chars')
 
         num_joint_nns = prompt_dict_key.get('num_joint_nns') or 1
-        if num_joint_nns >= 2:
-            from ab.gpt.util.data.lemur_enrichment import patch_join_nn_query, enrich_dataframe
-            patch_join_nn_query()
+        if prompt_dict_key.get('dataset_collection'):
+            from ab.gpt.util.data.DatasetCompareBuilder import build_dataset_selection_data
+            data = build_dataset_selection_data(prompt_dict_key)[:test_nn]
+            addon_data = None
+        elif num_joint_nns >= 2:
             data = lemur.data(
                 only_best_accuracy=True,
                 task=prompt_dict_key['task'],
@@ -439,8 +441,6 @@ def nn_gen(epoch, out_path, chat_bot, conf_keys, nn_train_epochs, prompt_dict, t
                     enhance_nn=prompt_dict_key.get('improve', False)
                 )
             ).groupby(by='nn').sample(n=1)[:test_nn]
-            if output_type == 'classification':
-                enrich_dataframe(data)
             addon_data = None  # JoinConf already pairs the data — no separate addon needed
         else:
             data = lemur.data(only_best_accuracy=True, task=prompt_dict_key['task']).groupby(by='nn').sample(n=1)[:test_nn]
@@ -486,9 +486,9 @@ def nn_gen(epoch, out_path, chat_bot, conf_keys, nn_train_epochs, prompt_dict, t
             code, hp, tr, full_out = output
 
             makedirs(model_dir, exist_ok=True)
-            # Classification prompts may only need the raw model output plus
+            # Dataset-selection prompts only need the raw model output plus
             # source metadata, without constructing a runnable new_nn.py file.
-            if output_type == 'classification':
+            if output_type == 'dataset_selection':
                 create_file(model_dir, new_out_file, full_out)
                 if origdf is not None:
                     origdf.to_pickle(model_dir / 'dataframe.df')

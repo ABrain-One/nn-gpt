@@ -811,10 +811,12 @@ def nn_gen(
         # DEFAULT_NN_PREFIXES (same corpus the pipeline curates) when unspecified.
         gen_dataset = key_config.get("dataset", DEFAULT_DATASET)
         gen_nn_prefixes = tuple(key_config.get("nn_prefixes") or DEFAULT_NN_PREFIXES)
-        if use_join:
+        if key_config.get("dataset_collection"):
+            from ab.gpt.util.data.DatasetCompareBuilder import build_dataset_selection_data
+            data = build_dataset_selection_data(key_config)[:test_nn]
+            addon_data = None
+        elif use_join:
             from ab.nn.util.db.Query import JoinConf
-            from ab.gpt.util.data.lemur_enrichment import patch_join_nn_query, enrich_dataframe
-            patch_join_nn_query()
             data = lemur.data(
                 only_best_accuracy=True,
                 task=key_config["task"],
@@ -828,8 +830,6 @@ def nn_gen(
                     enhance_nn=key_config.get("improve", False),
                 ),
             )[:test_nn]
-            if key_config.get("output_type") == "classification":
-                enrich_dataframe(data)
             addon_data = None
         else:
             data_kwargs = {"only_best_accuracy": True, "task": key_config["task"]}
@@ -1225,7 +1225,7 @@ def nn_gen(
                         print(f'[ERROR] Missing backbone XML tags for model B{idx}')
 
                 makedirs(model_dir, exist_ok=True)
-                if output_type == "classification":
+                if output_type == "dataset_selection":
                     create_file(model_dir, new_out_file, full_out)
                     if origdf is not None:
                         origdf.to_pickle(model_dir / "dataframe.df")

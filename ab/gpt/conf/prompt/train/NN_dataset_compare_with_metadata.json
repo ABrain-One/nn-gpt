@@ -3,24 +3,18 @@
     "comment": [],
     "system": [
       "You are an expert in deep learning model evaluation.",
-      "Given a model's performance metrics and dataset metadata for two datasets, determine on which the model performs better.",
+      "Given a neural network and the metadata of several candidate datasets, predict on which dataset the network achieves the highest normalized accuracy.",
       "Respond with only the dataset name \u2014 no explanation, no extra text."
     ],
     "task": "img-classification",
     "addon_task": "img-classification",
-    "num_joint_nns": 2,
-    "keep_same": [
-      "epoch",
-      "metric",
-      "task",
-      "nn"
-    ],
-    "no_repeat": [
-      "dataset"
-    ],
-    "improve": false,
+    "dataset_collection": {
+      "metric": "acc",
+      "epoch": 5
+    },
+    "max_prm": ["dataset"],
+    "output_type": "dataset_selection",
     "nn_prefixes": [],
-    "output_type": "classification",
     "nn_code_max_chars": 2000,
     "input_list": [
       {
@@ -32,67 +26,26 @@
         "value": "epoch"
       },
       {
-        "para": "dataset_1",
-        "value": "dataset"
+        "para": "datasets",
+        "value": "datasets"
       },
       {
-        "para": "num_train_images_1",
-        "value": "num_train_images_1"
-      },
-      {
-        "para": "img_size_1",
-        "value": "img_size_1"
-      },
-      {
-        "para": "num_channels_1",
-        "value": "num_channels_1"
-      },
-      {
-        "para": "num_classes_1",
-        "value": "num_classes_1"
-      },
-      {
-        "para": "dataset_2",
-        "value": "dataset_2"
-      },
-      {
-        "para": "num_train_images_2",
-        "value": "num_train_images_2"
-      },
-      {
-        "para": "img_size_2",
-        "value": "img_size_2"
-      },
-      {
-        "para": "num_channels_2",
-        "value": "num_channels_2"
-      },
-      {
-        "para": "num_classes_2",
-        "value": "num_classes_2"
+        "para": "dataset_details",
+        "value": "dataset_details"
       }
     ],
     "prompt": [
-      "A neural network was trained on two different image classification datasets for {epoch} epochs.",
+      "A neural network was trained for {epoch} epochs on each of the candidate image datasets below.",
       "",
-      "Network architecture:",
+      "Neural network code:",
       "{nn_code}",
       "",
-      "Dataset 1: {dataset_1}",
-      "  - Training images: {num_train_images_1}",
-      "  - Image size: {img_size_1}x{img_size_1} px",
-      "  - Channels: {num_channels_1}",
-      "  - Number of classes: {num_classes_1}",
+      "Candidate datasets: {datasets}",
+      "Dataset parameters:",
+      "{dataset_details}",
       "",
-      "Dataset 2: {dataset_2}",
-      "  - Training images: {num_train_images_2}",
-      "  - Image size: {img_size_2}x{img_size_2} px",
-      "  - Channels: {num_channels_2}",
-      "  - Number of classes: {num_classes_2}",
-      "",
-      "Based on the network architecture and the properties of the two datasets,",
-      "on which dataset does this network achieve higher relative accuracy?",
-      "Answer with ONLY the dataset name, nothing else. One of: {dataset_1}, {dataset_2}"
+      "On which candidate dataset does this network achieve the highest normalized accuracy?",
+      "Answer with ONLY one dataset name from the candidate list, nothing else."
     ],
     "output": [
       "{better_dataset}"
