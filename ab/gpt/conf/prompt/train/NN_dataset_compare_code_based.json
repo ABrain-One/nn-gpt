@@ -3,24 +3,18 @@
     "comment": [],
     "system": [
       "You are an expert in deep learning model evaluation.",
-      "Given a neural network architecture and its performance on two datasets, identify which dataset yields better relative accuracy.",
+      "Given a neural network and several candidate image datasets, predict on which dataset the network achieves the highest normalized accuracy.",
       "Respond with only the dataset name \u2014 no explanation, no extra text."
     ],
     "task": "img-classification",
     "addon_task": "img-classification",
-    "num_joint_nns": 2,
-    "keep_same": [
-      "epoch",
-      "metric",
-      "task",
-      "nn"
-    ],
-    "no_repeat": [
-      "dataset"
-    ],
-    "improve": false,
+    "dataset_collection": {
+      "metric": "acc",
+      "epoch": 5
+    },
+    "max_prm": ["dataset"],
+    "output_type": "dataset_selection",
     "nn_prefixes": [],
-    "output_type": "classification",
     "nn_code_max_chars": 2000,
     "input_list": [
       {
@@ -32,24 +26,28 @@
         "value": "epoch"
       },
       {
-        "para": "dataset_1",
-        "value": "dataset"
+        "para": "datasets",
+        "value": "datasets"
       },
       {
-        "para": "dataset_2",
-        "value": "dataset_2"
+        "para": "dataset_details",
+        "value": "dataset_details"
       }
     ],
     "prompt": [
       "You are an expert in deep learning architecture analysis.",
-      "A neural network was trained on two image classification datasets for {epoch} epochs.",
-      "Analyze the architecture code below and predict on which dataset it achieves higher relative accuracy.",
+      "The following neural network was trained for {epoch} epochs on each of the candidate datasets below.",
+      "Candidate datasets: {datasets}",
+      "Dataset parameters:",
+      "{dataset_details}",
+      "Normalized accuracy = the network's accuracy on a dataset divided by the best accuracy any network reached on that dataset.",
+      "Raw accuracy cannot be compared between datasets, so do not pick a dataset only because it is easy.",
       "",
       "Neural network code:",
       "{nn_code}",
       "",
-      "Which dataset does this network perform better on?",
-      "Answer with ONLY the dataset name, nothing else. One of: {dataset_1}, {dataset_2}"
+      "On which candidate dataset does this network achieve the highest normalized accuracy?",
+      "Answer with ONLY one dataset name from the candidate list, nothing else."
     ],
     "output": [
       "{better_dataset}"

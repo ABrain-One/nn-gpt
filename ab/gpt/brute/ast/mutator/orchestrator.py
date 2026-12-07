@@ -29,7 +29,105 @@ from mutator.lemur_io import (
     load_lemur_model,
     cleanup_temp_module,
     get_dataset_params,
+    load_constructor_from_string_via_file,
 )
+
+
+def _schedule_plan_on_mutator(code_mutator: CodeMutator, plan: dict, original_model) -> None:
+    """Translate a mutation plan into CodeMutator scheduling calls.
+
+    Handles both per-module mutations (dimension/activation/...) and the
+    source-level channel-configuration (bracket/scalar) mutation.
+    """
+    for full_module_name, details in plan.items():
+        mutation_type = details.get("mutation_type", "dimension")
+
+        if mutation_type == "channel_config":
+            location = details.get("source_location")
+            if location:
+                code_mutator.schedule_channel_config_modification(
+                    location,
+                    details.get("index"),
+                    details.get("new_value"),
+                    details.get("name", ""),
+                )
+                if config.DEBUG_MODE:
+                    print(f"Scheduled channel-config modification for {details.get('name')}[{details.get('index')}] = {details.get('new_value')}")
+            continue
+
+        location = details.get("source_location")
+        if not location:
+            continue
+
+        # `skip` targets a forward() return, not a submodule/constructor, so its plan key
+        # (e.g. "LightFusionNet.forward") is not a real module name and must not be resolved.
+        module = None if mutation_type == "skip" else original_model.get_submodule(full_module_name)
+
+        if mutation_type == "dimension":
+            arg_to_change = None
+            if isinstance(module, nn.Linear):
+                arg_to_change = 'out_features' if details.get('new_out') is not None else 'in_features'
+            elif isinstance(module, nn.Conv2d):
+                arg_to_change = 'out_channels' if details.get('new_out') is not None else 'in_channels'
+            elif isinstance(module, (nn.BatchNorm2d, nn.LayerNorm)):
+                arg_to_change = 'num_features'
+
+            if details.get('symbolic') and details.get('symbolic_expression') and arg_to_change:
+                code_mutator.schedule_symbolic_modification(location, arg_to_change, details['symbolic_expression'])
+                if config.DEBUG_MODE:
+                    print(f"Scheduled symbolic modification for {full_module_name}: {arg_to_change} = {details['symbolic_expression']}")
+            else:
+                new_value = details.get('new_out') or details.get('new_in')
+                if arg_to_change and new_value is not None:
+                    code_mutator.schedule_modification(location, arg_to_change, new_value)
+                    if config.DEBUG_MODE:
+                        print(f"Scheduled fixed-value modification for {full_module_name}: {arg_to_change} = {new_value}")
+
+        elif mutation_type == "activation":
+            new_activation = details.get('new_activation')
+            if new_activation:
+                code_mutator.schedule_activation_modification(location, new_activation)
+
+        elif mutation_type == "layer_type":
+            new_layer_type = details.get('new_layer_type')
+            mutation_params = details.get('mutation_params', {})
+            if new_layer_type:
+                code_mutator.schedule_layer_type_modification(location, new_layer_type, mutation_params)
+
+        elif mutation_type == "kernel_size":
+            new_kernel_size = details.get('new_kernel_size')
+            if new_kernel_size:
+                code_mutator.schedule_kernel_size_modification(location, new_kernel_size)
+
+        elif mutation_type == "stride":
+            new_stride = details.get('new_stride')
+            if new_stride:
+                code_mutator.schedule_stride_modification(location, new_stride)
+
+        elif mutation_type == "scale":
+            # Phase 2: grow a scalar architectural kwarg (width/depth) of a sub-network call.
+            arg_name = details.get('arg_name')
+            new_value = details.get('new_value')
+            if arg_name and new_value is not None:
+                code_mutator.schedule_modification(location, arg_name, new_value)
+
+        elif mutation_type == "skip":
+            # Phase 2: toggle a global input->output residual in a forward() return.
+            action = details.get('action')
+            input_arg = details.get('input_arg')
+            if action and input_arg:
+                code_mutator.schedule_skip_modification(location, action, input_arg)
+
+
+def _instantiate_from_code(modified_code: str, h: int, w: int, out_classes: int):
+    """Build a model from mutated source code (source-level mutations)."""
+    constructor, temp_module_name, temp_module_path = load_constructor_from_string_via_file(modified_code)
+    try:
+        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        model = constructor((2, 3, h, w), (out_classes,), {'lr': 0.01, 'momentum': 0.9}, device)
+    finally:
+        cleanup_temp_module(temp_module_name, temp_module_path)
+    return model
 
 
 def fetch_base_model_sources() -> Tuple[Dict[str, str], list]:
@@ -129,7 +227,21 @@ def run_single_mutation(worker_args):
             # Register this unique plan
             plan_tracker.register_plan(plan)
 
-        mutated_model = planner.apply_plan()
+        # Determine the dominant mutation type of this plan.
+        plan_mutation_type = next(
+            (d.get("mutation_type", "dimension") for d in plan.values()), "dimension"
+        )
+
+        code_mutator = CodeMutator(model_source)
+
+        if plan_mutation_type == "channel_config":
+            # Source-level mutation: apply it to the code, then build the model
+            # from the mutated code so verification matches what is saved.
+            _schedule_plan_on_mutator(code_mutator, plan, original_model)
+            modified_code = code_mutator.get_modified_code()
+            mutated_model = _instantiate_from_code(modified_code, h, w, expected_out_classes)
+        else:
+            mutated_model = planner.apply_plan()
 
         # Enhanced model verification
         try:
@@ -177,74 +289,11 @@ def run_single_mutation(worker_args):
         except Exception as e:
             raise RuntimeError(f"Model verification failed: {str(e)}")
 
-        code_mutator = CodeMutator(model_source)
-
-        for full_module_name, details in plan.items():
-            location = details.get("source_location")
-            if not location:
-                continue
-
-            mutation_type = details.get("mutation_type", "dimension")
-            # `skip` targets a forward() return, not a submodule/constructor, so its
-            # plan key (e.g. "LightFusionNet.forward") is not a real module name.
-            module = None if mutation_type == "skip" else original_model.get_submodule(full_module_name)
-
-            if mutation_type == "dimension":
-                arg_to_change = None
-                if isinstance(module, nn.Linear):
-                    arg_to_change = 'out_features' if details.get('new_out') is not None else 'in_features'
-                elif isinstance(module, nn.Conv2d):
-                    arg_to_change = 'out_channels' if details.get('new_out') is not None else 'in_channels'
-                elif isinstance(module, (nn.BatchNorm2d, nn.LayerNorm)):
-                    arg_to_change = 'num_features'
-
-                if details.get('symbolic') and details.get('symbolic_expression') and arg_to_change:
-                    code_mutator.schedule_symbolic_modification(location, arg_to_change, details['symbolic_expression'])
-                    if config.DEBUG_MODE:
-                        print(f"Scheduled symbolic modification for {full_module_name}: {arg_to_change} = {details['symbolic_expression']}")
-                else:
-                    new_value = details.get('new_out') or details.get('new_in')
-                    if arg_to_change and new_value is not None:
-                        code_mutator.schedule_modification(location, arg_to_change, new_value)
-                        if config.DEBUG_MODE:
-                            print(f"Scheduled fixed-value modification for {full_module_name}: {arg_to_change} = {new_value}")
-
-            elif mutation_type == "activation":
-                new_activation = details.get('new_activation')
-                if new_activation:
-                    code_mutator.schedule_activation_modification(location, new_activation)
-
-            elif mutation_type == "layer_type":
-                new_layer_type = details.get('new_layer_type')
-                mutation_params = details.get('mutation_params', {})
-                if new_layer_type:
-                    code_mutator.schedule_layer_type_modification(location, new_layer_type, mutation_params)
-
-            elif mutation_type == "kernel_size":
-                new_kernel_size = details.get('new_kernel_size')
-                if new_kernel_size:
-                    code_mutator.schedule_kernel_size_modification(location, new_kernel_size)
-
-            elif mutation_type == "stride":
-                new_stride = details.get('new_stride')
-                if new_stride:
-                    code_mutator.schedule_stride_modification(location, new_stride)
-
-            elif mutation_type == "scale":
-                # Grow a scalar architectural kwarg (width/depth) of a sub-network call.
-                arg_name = details.get('arg_name')
-                new_value = details.get('new_value')
-                if arg_name and new_value is not None:
-                    code_mutator.schedule_modification(location, arg_name, new_value)
-
-            elif mutation_type == "skip":
-                # Toggle a global input->output residual in a forward() return.
-                action = details.get('action')
-                input_arg = details.get('input_arg')
-                if action and input_arg:
-                    code_mutator.schedule_skip_modification(location, action, input_arg)
-
-        modified_code = code_mutator.get_modified_code()
+        if plan_mutation_type != "channel_config":
+            # Channel-config mutations were already applied to code_mutator
+            # above (before building the model).
+            _schedule_plan_on_mutator(code_mutator, plan, original_model)
+            modified_code = code_mutator.get_modified_code()
 
         # --- Validate the EMITTED code (authoritative: this is what actually gets trained) ---
         # The block above validates the planner's in-memory (FX) model, but AST text edits
@@ -305,7 +354,10 @@ def run_single_mutation(worker_args):
         # Use configurable output root from config
         model_dir = os.path.join(config.MUTATED_MODELS_OUTPUT_ROOT, model_name)
         os.makedirs(model_dir, exist_ok=True)
-        model_path = os.path.join(model_dir, f"{model_name}-ast-{mutation_type}-{checksum}.py")
+        # Channel-config and direct channel mutations share the uniform
+        # 'ast-dimension' label in the filename.
+        filename_label = "dimension" if mutation_type in ("dimension", "channel_config") else mutation_type
+        model_path = os.path.join(model_dir, f"ast-{filename_label}-{model_name}-{checksum}.py")
 
         with open(model_path, 'w', encoding='utf-8') as f:
             f.write(modified_code)
@@ -327,7 +379,7 @@ def run_single_mutation(worker_args):
                 if missing:
                     raise ValueError(f"Missing required DB training params: {missing}. Set config.DB_TRAIN_PRM.")
                 # Call nn-dataset to train-eval and save
-                model_name_db, acc, a2t, code_score = nn_dataset.check_nn(
+                model_name_db, acc, a2t = nn_dataset.check_nn(
                     modified_code,
                     task=getattr(config, 'DB_TASK', None),
                     dataset=getattr(config, 'DB_DATASET', None),

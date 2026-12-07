@@ -2,7 +2,7 @@ dataset/
 *.pkl
 *.jsonl
 __pycache__/
-data/
+/data/
 data_v2/
 *.pyc
 .venv/
@@ -10,6 +10,10 @@ data_v2/
 db/ab.nn.db
 db/ab.nn.db-journal
 out/
+out_nneval_tmp_pid_*/
+out_cifar10_*/
+out_cifar100_*/
+out_imagenet100_*/
 .vscode/settings.json
 curation_output/
 iterative_pipeline.log
@@ -35,6 +39,20 @@ slurm_nngpt_kto_*.sh
 nngpt.def
 .claude/
 Experiment_Metrics/
+
+# Generated cache
+*.pyo
+# Local experiment outputs
+prompts.log
+*.log
+# Scratch/backup artifacts
+*.bak
+ga_fractal_arch/
+stats/*.json
+# Local run artifacts
+cycle_results.json
+eval_info.json
+source_recipe_delta.json
 
 # Brute-force mutator generated artifacts (not source)
 ab/gpt/brute/ast/mutator/nn-dataset/

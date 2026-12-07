@@ -3,24 +3,18 @@
     "comment": [],
     "system": [
       "You are an expert in deep learning model evaluation.",
-      "Given normalised accuracy scores for a model on two datasets, determine which dataset the model performs better on.",
+      "Given normalized accuracy scores for a network on several datasets, determine the dataset with the highest normalized accuracy.",
       "Respond with only the dataset name \u2014 no explanation, no extra text."
     ],
     "task": "img-classification",
     "addon_task": "img-classification",
-    "num_joint_nns": 2,
-    "keep_same": [
-      "epoch",
-      "metric",
-      "task",
-      "nn"
-    ],
-    "no_repeat": [
-      "dataset"
-    ],
-    "improve": false,
+    "dataset_collection": {
+      "metric": "acc",
+      "epoch": 5
+    },
+    "max_prm": ["dataset"],
+    "output_type": "dataset_selection",
     "nn_prefixes": [],
-    "output_type": "classification",
     "nn_code_max_chars": 2000,
     "input_list": [
       {
@@ -32,36 +26,26 @@
         "value": "epoch"
       },
       {
-        "para": "dataset_1",
-        "value": "dataset"
+        "para": "datasets",
+        "value": "datasets"
       },
       {
-        "para": "norm_acc_1",
-        "value": "norm_acc"
-      },
-      {
-        "para": "dataset_2",
-        "value": "dataset_2"
-      },
-      {
-        "para": "norm_acc_2",
-        "value": "norm_acc_2"
+        "para": "dataset_scores",
+        "value": "dataset_scores"
       }
     ],
     "prompt": [
-      "A neural network was trained on two different image classification datasets for {epoch} epochs.",
+      "A neural network was trained for {epoch} epochs on each of the candidate image datasets below.",
       "",
-      "Neural Network Code:",
+      "Neural network code:",
       "{nn_code}",
       "",
-      "Dataset 1: {dataset_1}",
-      "  - Normalized accuracy: {norm_acc_1}",
+      "Candidate datasets: {datasets}",
+      "Normalized accuracy per dataset (accuracy / best accuracy any network reached on that dataset):",
+      "{dataset_scores}",
       "",
-      "Dataset 2: {dataset_2}",
-      "  - Normalized accuracy: {norm_acc_2}",
-      "",
-      "On which dataset does this neural network perform better?",
-      "Answer with ONLY the dataset name, nothing else. One of: {dataset_1}, {dataset_2}"
+      "On which candidate dataset does this network achieve the highest normalized accuracy?",
+      "Answer with ONLY one dataset name from the candidate list, nothing else."
     ],
     "output": [
       "{better_dataset}"

@@ -8,6 +8,13 @@ hp_file = 'hp.txt'
 transformer_file = 'tr.py'
 new_out_file = 'full_output.txt'
 
+# Default LEMUR corpus filters — single source of truth for the iterative
+# pipeline. Used both for curation (building the SFT training corpus) and for
+# generation-seed selection (the in-context example models shown to the LLM),
+# so the two paths cannot silently drift apart.
+DEFAULT_DATASET = None
+DEFAULT_NN_PREFIXES = []
+
 gpt = 'gpt'
 gpt_dir = ab_root_path / base_module / gpt
 conf_dir = gpt_dir / 'conf'
@@ -23,7 +30,7 @@ nngpt_dir = out_dir / 'nngpt'
 # Setting NNGPT_DIR_OVERRIDE env var to redirect all nngpt output to a custom path.
 # Used by CurriculumGenerationPipeline.py to isolate per-dataset/level/k runs.
 import os as _os
-_nngpt_override = _os.environ.get("NNGPT_DIR_OVERRIDE")
+_nngpt_override = _os.environ.get("AB_GPT_NNGPT_DIR") or _os.environ.get("NNGPT_DIR_OVERRIDE")
 if _nngpt_override:
     nngpt_dir = Path(_nngpt_override)
     print(f"[Const] nngpt_dir overridden → {nngpt_dir}")
@@ -31,9 +38,16 @@ if _nngpt_override:
 acgpt_dir = out_dir / 'acgpt'
 nnrag_dir = out_dir / 'rag'
 
-new_dataset_dir = nngpt_dir / 'new_lemur'
+submission_dir_name = 'ab_LEMUR_submission'
+new_dataset_dir = nngpt_dir / submission_dir_name
 new_lemur_nn_dir = new_dataset_dir / 'nn'
 new_lemur_stat_dir = new_dataset_dir / 'train'
+# Generated input pipelines. A statistics row names its transform, so a
+# submission that carries nn/ and train/ but not transform/ points at a module
+# that is not in it -- the row cannot be reproduced from the submission alone.
+new_lemur_transform_dir = new_dataset_dir / 'transform'
+
+
 
 brute_dir = gpt_dir / 'brute'
 ast_dir = brute_dir / 'ast'
@@ -50,6 +64,7 @@ huggingface_cache = out_dir / 'llm'
 huggingface_tokenizer_cache = out_dir / 'tokenizer'
 default_huggingface_cache = huggingface_cache
 default_huggingface_tokenizer_cache = huggingface_tokenizer_cache
+
 
 
 def model_dir(base):

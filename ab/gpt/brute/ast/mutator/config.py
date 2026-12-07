@@ -102,27 +102,44 @@ _NORM_KEYS = ('BatchNorm2d', 'GroupNorm', 'LayerNorm', 'InstanceNorm2d', 'Identi
 _EDGE_SAFE_NORMS = ('BatchNorm2d', 'Identity')
 
 # Mutation type weights (probability distribution)
-# Phase 1 (component mutations): biased toward shape-preserving ops (activation, norm
-# swaps) so fully-convolutional denoise nets yield valid candidates; dimension/stride
-# often break skip-connection shape matching and get rejected by the validator (expected).
-# architectural stays 0.0 — those operators are ConvNeXT-only (Phase 2 adds denoise topology).
+# Phase 1 operators edit a single AST node; Phase 2 ('scale', 'skip') change capacity and
+# dataflow. There are two channel mutation modes:
+#   'dimension'       - DIRECT mode: edits the channel literal at the layer
+#                       instantiation site (nn.Conv2d / nn.Linear argument).
+#                       Works for flattened models (e.g. AlexNet) and for
+#                       loops whose constructor call already carries a literal.
+#   'channel_config'  - BRACKET mode: edits one entry inside a channel
+#                       configuration container (e.g. channels = [64,128,256,512]
+#                       or init_block_channels = 64) that is then consumed by a
+#                       loop / builder function (e.g. AirNet.build_features).
+#                       This is the only mode that produces independent,
+#                       per-stage channel changes for models whose Conv2d calls
+#                       live inside reusable block classes.
+#
+# MERGE NOTE. The default distribution below is main's and is left unchanged, so runs that
+# rely on the config default stay bit-identical. The two operators this branch adds are
+# registered here at 0.0 and switched on per run, never by editing this file -- via the CLI
+# (`--only skip`, `--weights skip:1.0`) or the env overrides further down, e.g.
+#   BRUTE_WEIGHTS="dimension:0.10,activation:0.15,layer_type:0.15,kernel_size:0.10,stride:0.10,scale:0.15,skip:0.15"
+# which is what every launcher under ab/gpt/brute/ga/denoise/ sets explicitly. Note that
+# BRUTE_WEIGHTS overrides only the keys it names; unnamed keys keep their default.
 MUTATION_TYPE_WEIGHTS = {
-    'dimension': 0.10,
-    'activation': 0.15,
-    'layer_type': 0.15,
-    'kernel_size': 0.10,
-    'stride': 0.10,
-    'architectural': 0.0,   # ConvNeXT-specific; not used for denoise
-    'scale': 0.40,          # Phase 2: grow sub-net width/depth (capacity/topology + bigger models)
-    'skip': 0.0,            # Phase 2: toggle global input->output residual in forward().
-                            #   Kept 0.0 for the general search; raise it (e.g. via the CLI
-                            #   `--only skip` or `--weights skip:1.0`) to search skip connections.
+    'dimension': 1.00,       # 100% - direct channel/feature size edits
+    'channel_config': 0.0,   # 0%  - bracket channel-configuration edits
+    'activation': 0.0,       # 0%  - activation swaps (ReLU/GELU/SiLU/...)
+    'layer_type': 0.0,       # 0%  - norm/pool layer-type swaps
+    'kernel_size': 0.0,      # 0%  - Conv2d kernel size
+    'stride': 0.0,           # 0%  - Conv2d stride
+    'architectural': 0.0,    # 0%  - ConvNeXT-only block/stage restructuring
+    'scale': 0.0,            # 0%  - Phase 2: grow sub-net width/depth (capacity/topology)
+    'skip': 0.0,             # 0%  - Phase 2: toggle global input->output residual in forward()
 }
 
 # Human-readable operator catalog — used by `cli.py --list-operators` and the README.
 # When you add an operator (see README "Adding an operator"), add a line here too.
 OPERATOR_DESCRIPTIONS = {
     'dimension':    'Change channel/feature widths of a conv/linear/norm (constructor kwarg).',
+    'channel_config':'Edit one entry of a channel-configuration container (channels=[64,128,...]) consumed by a loop or builder function.',
     'activation':   'Swap an activation module (ReLU/GELU/SiLU/ELU/...).',
     'layer_type':   'Swap a norm/pool layer type (BatchNorm/GroupNorm/LayerNorm, Max/AvgPool).',
     'kernel_size':  'Change a Conv2d kernel size.',
@@ -201,6 +218,21 @@ SCALE_MUTATIONS = {
     'depth_max': 10,
     'min_value': 1,
 }
+
+# --- CHANNEL CONFIGURATION (BRACKET) MUTATION ---
+# Names that identify a channel configuration container in the Net class.
+# A candidate is:
+#   * an assignment to one of these names whose value is a list/tuple of ints
+#     (e.g. channels = [64, 128, 256, 512]); each list entry is mutable, or
+#   * an assignment to one of these names whose value is a single int
+#     (e.g. init_block_channels = 64).
+# Matching is case-insensitive substring matching against the assignment target.
+CHANNEL_CONFIG_NAME_PATTERNS = [
+    'channel', 'channels', 'plane', 'planes', 'width', 'widths',
+    'filter', 'filters', 'feature', 'features', 'dim', 'dims',
+    'depth', 'stage', 'block_setting', 'block_spec', 'cfg',
+    'hidden', 'out_channels', 'in_channels', 'init_block',
+]
 
 # --- DIMENSION MUTATION STRATEGY ---
 # Probability distribution for choosing forward (producer-led) vs.
