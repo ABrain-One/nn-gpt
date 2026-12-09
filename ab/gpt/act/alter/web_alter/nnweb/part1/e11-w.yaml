@@ -1,0 +1,21 @@
+apiVersion: batch/v1
+kind: Job
+metadata: {name: syed-e11}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/hostname: w6-mi}
+      containers:
+      - name: e11
+        image: ws.ab/shared/ai-linux-nngpt:v1
+        command: ["/bin/bash", "/w/thesis_evidence/e11_cluster.sh"]
+        env: [{name: HOME, value: /w}]
+        securityContext: {runAsUser: 1054, runAsGroup: 1376}
+        volumeMounts: [{name: w, mountPath: /w}, {name: shm, mountPath: /dev/shm}, {name: local, mountPath: /local}]
+        resources: {requests: {cpu: "8", memory: 32Gi, nvidia.com/gpu: 1}, limits: {cpu: "8", memory: 32Gi, nvidia.com/gpu: 1}}
+      volumes:
+      - {name: w, hostPath: {path: /shared/ssd/home/b-aml/syed, type: Directory}}
+      - {name: shm, emptyDir: {medium: Memory, sizeLimit: 16Gi}}
+      - {name: local, emptyDir: {sizeLimit: 60Gi}}
