@@ -10,8 +10,8 @@ peft>=0.20.0
 trl==1.15.0
 
 # ---- unsloth: stable from PyPI ----
-unsloth==2026.10.7
-unsloth-zoo==2026.10.7
+unsloth==2026.12.5
+unsloth-zoo==2026.12.5
 
 # ---- serving ----
 vllm==0.32.0
@@ -19,7 +19,6 @@ vllm-bnb-plugin==0.0.3
 
 # ---- quantization / export ----
 gguf>=0.17.1
-torchao>=0.17.0
 deepspeed==0.19.2
 
 # ---- retrieval / embeddings ----

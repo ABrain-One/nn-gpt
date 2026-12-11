@@ -32,8 +32,8 @@ Create a virtual environment, activate it, and run the following command to inst
 ```bash
 python -m pip install --upgrade pip
 rm -rf db
-pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu130
-MAX_JOBS=4 NVCC_THREADS=1 pip install -r req-no-isolation.txt --no-build-isolation --no-cache -v --extra-index-url https://download.pytorch.org/whl/cu130
+pip install -r requirements.txt "nvidia-cuda-nvcc==13.0.*" --extra-index-url https://download.pytorch.org/whl/cu130
+MAX_JOBS=4 NVCC_THREADS=1 pip install -r req-no-isolation.txt --no-build-isolation --no-cache-dir -v --extra-index-url https://download.pytorch.org/whl/cu130
 ```
 Removing the --no-cache parameter allows previously built packages to be retrieved from the cache, but it can lead to problems if the PyTorch version has changed.
 
