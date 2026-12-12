@@ -601,7 +601,9 @@ def _collect_epoch_requests(
     return requests, immediate_results
 
 
-def _predict_taylor(spec):
+def _predict_taylor(spec, backend="direct"):
+    if backend not in {"direct", "remote"}:
+        raise ValueError(f"Unknown Taylor backend: {backend}")
     accuracies, table, run_prm = [], ["epoch\ttaylor_imp"], None
     for epoch in (1, 2, 3):
         path = Path(spec["model_dir"]) / f"{epoch}.json"
@@ -627,6 +629,18 @@ def _predict_taylor(spec):
         if not values:
             raise ValueError(f"No finite Taylor values in {path}")
         table.append(f"{epoch}\t{sum(values) / len(values):.6g}")
+
+    if backend == "remote":
+        from ab.gpt.util.eval import acc_client
+        accuracy, epoch = acc_client.predict_best_accuracy(
+            task=spec["task"], dataset=spec["dataset"], metric=spec["metric"],
+            nn_code="", prm=spec["prm"], mode="taylor",
+            epoch_1_accuracy=accuracies[0], epoch_2_accuracy=accuracies[1],
+            epoch_3_accuracy=accuracies[2], layer_stats="\n".join(table),
+        )
+        return {"status": "complete", "predicted_best_accuracy": accuracy,
+                "predicted_best_epoch": epoch, "accuracy_unit": "percent",
+                "observed_epochs": 3, "prediction_horizon": acc_client.PREDICTOR_DEFAULT_MAX_EPOCHS}
 
     from ab.gpt.act.acc_predictor import config, infer
     settings = dict(USE_LAYER_STATS=True, ACTIVE_LAYER_FEATURES=("taylor_imp",),
@@ -685,7 +699,15 @@ def main(
     use_all_visible_gpus: Optional[bool] = None,
     save_eval_checkpoint: bool = False,
     culling_nn: bool = False,
+    taylor_backend: str = "direct",
 ):
+    if taylor_backend not in {"direct", "remote"}:
+        raise ValueError(f"Unknown Taylor backend: {taylor_backend}")
+    if taylor_backend == "remote":
+        if not culling_nn:
+            raise ValueError("Remote Taylor prediction requires culling_nn=True")
+        if not os.getenv("NNGPT_TAYLOR_MODEL", "").strip():
+            raise ValueError("Set NNGPT_TAYLOR_MODEL to the deployed Taylor adapter alias")
     if culling_nn:
         if not save_to_db or save_eval_checkpoint:
             raise ValueError("Culling requires save_to_db=True and no eval checkpoint")
@@ -838,14 +860,15 @@ def main(
 
                     if culling_nn:
                         NNEvalWorkerPool.shutdown_nneval_workers()
-                        from ab.gpt.act.acc_predictor import model as predictor_model
-                        cached = predictor_model._predictor_model, predictor_model._predictor_tokenizer
+                        if taylor_backend == "direct":
+                            from ab.gpt.act.acc_predictor import model as predictor_model
+                            cached = predictor_model._predictor_model, predictor_model._predictor_tokenizer
                         try:
                             for request, result in zip(requests, worker_results):
                                 if not result.get("success"):
                                     continue
                                 try:
-                                    prediction = _predict_taylor(request)
+                                    prediction = _predict_taylor(request, backend=taylor_backend)
                                 except Exception as exc:
                                     prediction = {"status": "failed", "error": str(exc)}
                                 path = Path(request["model_dir"]) / "prediction.json"
@@ -853,7 +876,8 @@ def main(
                                     json.dump(prediction, stream, indent=2, allow_nan=False)
                                 print(f"Prediction for {request['model_id']}: {prediction}")
                         finally:
-                            predictor_model._predictor_model, predictor_model._predictor_tokenizer = cached
+                            if taylor_backend == "direct":
+                                predictor_model._predictor_model, predictor_model._predictor_tokenizer = cached
                             release_memory()
 
                 # Rebuild cycle_results.json from the artifacts produced in this
@@ -1120,6 +1144,9 @@ if __name__ == "__main__":
 
     parser.add_argument("--culling_nn", action="store_true",
                         help="Train three epochs with Taylor statistics and save predicted best accuracy.")
+    parser.add_argument("--taylor_backend", choices=("direct", "remote"), default="direct",
+                        help="Taylor predictor: direct (existing path) or remote acc_client. "
+                             "Remote requires NNGPT_TAYLOR_MODEL; optionally set NNGPT_TAYLOR_URL.")
     args = parser.parse_args()
     prm_json_dict = None
     if args.prm_json:
@@ -1174,4 +1201,5 @@ if __name__ == "__main__":
         custom_synth_dir=args.custom_synth_dir,
         cycle=args.cycle,
         culling_nn=args.culling_nn,
+        taylor_backend=args.taylor_backend,
     )

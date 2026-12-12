@@ -1,4 +1,6 @@
 import json
+import math
+import os
 import re
 import httpx
 
@@ -72,7 +74,35 @@ def _build_user_message(
     epoch_2_accuracy: float,
     prm: dict | None = None,
     proxies: dict | None = None,
+    *,
+    mode: str = "legacy",
+    epoch_3_accuracy: float | None = None,
+    layer_stats: str | None = None,
 ) -> str:
+    if mode not in {"legacy", "taylor"}:
+        raise ValueError(f"Unknown accuracy prediction mode: {mode}")
+    if mode == "taylor":
+        if proxies is not None:
+            raise ValueError("The Taylor checkpoint was trained without zero-cost proxies")
+        for value in (epoch_1_accuracy, epoch_2_accuracy, epoch_3_accuracy):
+            if value is None or not math.isfinite(float(value)) or not 0 <= float(value) <= 100:
+                raise ValueError("Taylor prediction requires three accuracies in percent [0,100]")
+        rows = (layer_stats or "").strip().splitlines()
+        if len(rows) != 4 or rows[0].split() != ["epoch", "taylor_imp"]:
+            raise ValueError("Taylor prediction requires an epoch/taylor_imp table for epochs 1,2,3")
+        for epoch, row in enumerate(rows[1:], 1):
+            fields = row.split()
+            if len(fields) != 2 or fields[0] != str(epoch):
+                raise ValueError("Taylor rows must be ordered epochs 1,2,3")
+            if fields[1] != "NA":  # Missing-value token used in the training prompts.
+                value = float(fields[1])
+                if not math.isfinite(value) or value < 0:
+                    raise ValueError("Taylor values must be finite and nonnegative, or NA")
+        signal_lines = ["LAYER_STATS_MEAN_BY_EPOCH", layer_stats.strip(), ""]
+    else:
+        if epoch_3_accuracy is not None or layer_stats is not None:
+            raise ValueError("Third-epoch/Taylor inputs require mode='taylor'")
+        signal_lines = _proxy_lines(nn_code, dataset, prm, proxies)
     lines = [
         "INPUT",
         f"task: {task}",
@@ -85,11 +115,13 @@ def _build_user_message(
         "EARLY_TRAINING_SIGNAL",
         f"epoch_1_accuracy: {round(float(epoch_1_accuracy), 6)}",
         f"epoch_2_accuracy: {round(float(epoch_2_accuracy), 6)}",
+        *([f"epoch_3_accuracy: {round(float(epoch_3_accuracy), 6)}"] if mode == "taylor" else []),
         "",
-        *_proxy_lines(nn_code, dataset, prm, proxies),
+        *signal_lines,
         "Analyze the training dynamics and optimization hyperparameters to estimate the final training outcome.",
         "",
         "Important signals to consider:",
+        *(["- Per-epoch layer-statistics averages, if present"] if mode == "taylor" else []),
         "- Early learning progress (epoch accuracies)",
         "- Saturation of improvement across epochs",
         "- Optimization scale (learning rate, batch size, effective_lr)",
@@ -141,12 +173,30 @@ def predict_best_accuracy(
     epoch_2_accuracy: float,
     prm: dict | None = None,
     proxies: dict | None = None,
+    *,
+    mode: str = "legacy",
+    epoch_3_accuracy: float | None = None,
+    layer_stats: str | None = None,
+    model: str | None = None,
+    url: str | None = None,
 ) -> tuple[float, int]:
     """Predict best_accuracy and best_epoch via the remote vLLM server, building the
     prompt the served model expects (no source code, 2 early epochs, 5 zero-cost
     proxies). By default the proxies are computed from nn_code (needs torch); pass
     a {name: normalized_value} `proxies` dict to skip that. prm only feeds the
-    proxy computation."""
+    proxy computation.
+
+    mode='taylor' uses three accuracies in percent and an epoch/taylor_imp
+    table, matching the three-epoch Taylor-only checkpoint (no loss or ZCPs).
+    Set model or NNGPT_TAYLOR_MODEL to its deployed vLLM model alias; this must
+    not silently fall back to the legacy adapter. The endpoint can be set via
+    url or NNGPT_TAYLOR_URL, otherwise VLLM_URL is used.
+    """
+    if mode == "taylor":
+        model = model or os.getenv("NNGPT_TAYLOR_MODEL")
+        if not model or not model.strip():
+            raise ValueError("Set model or NNGPT_TAYLOR_MODEL to the deployed Taylor adapter alias")
+        url = url or os.getenv("NNGPT_TAYLOR_URL")
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {
@@ -154,12 +204,13 @@ def predict_best_accuracy(
             "content": _build_user_message(
                 task, dataset, metric, nn_code,
                 epoch_1_accuracy, epoch_2_accuracy, prm, proxies,
+                mode=mode, epoch_3_accuracy=epoch_3_accuracy, layer_stats=layer_stats,
             ),
         },
     ]
 
     payload = {
-        "model": MODEL,
+        "model": model or MODEL,
         "messages": messages,
         "max_tokens": PREDICTOR_MAX_NEW_TOKENS,
         "temperature": 0.0,                        # do_sample=False (greedy)
@@ -169,7 +220,7 @@ def predict_best_accuracy(
     }
 
     with httpx.Client(timeout=120.0) as client:
-        resp = client.post(VLLM_URL, json=payload)
+        resp = client.post(url or VLLM_URL, json=payload)
         resp.raise_for_status()
         generated = resp.json()["choices"][0]["message"]["content"] or ""
 
@@ -184,6 +235,14 @@ def predict_best_accuracy(
     if "best_accuracy" not in parsed or "best_epoch" not in parsed:
         raise ValueError(f"Prediction JSON missing required keys: {parsed!r}")
 
+    if mode == "taylor":
+        accuracy_value, epoch_value = parsed["best_accuracy"], parsed["best_epoch"]
+        if (type(accuracy_value) not in (int, float)
+                or not math.isfinite(accuracy_value) or not 0 <= accuracy_value <= 100
+                or type(epoch_value) not in (int, float)
+                or not math.isfinite(epoch_value) or not float(epoch_value).is_integer()
+                or not 1 <= epoch_value <= PREDICTOR_DEFAULT_MAX_EPOCHS):
+            raise ValueError(f"Invalid Taylor prediction (expected percent accuracy and epoch 1-50): {parsed!r}")
     best_accuracy = float(parsed["best_accuracy"])
     best_epoch = int(parsed["best_epoch"])
     if best_epoch < 1:
