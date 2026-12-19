@@ -3,13 +3,6 @@ packaging>=24.0
 wheel>=0.45.0
 ninja>=1.13.0
 
-# ---- NN Dataset versions ----
-torch==2.13.0
-torchvision==0.28.0
-mslk==1.3.0
-diffusers==0.41.0
-transformers==5.17.0
-
 # ---- core: pinned as one unit, do not bump individually ----
 tokenizers>=0.23.2
 accelerate>=1.14.0
@@ -34,10 +27,14 @@ faiss-cpu>=1.14.3
 datasketch>=1.6.5
 langgraph>=1.2.16
 
-torchao>=0.18.0 # TODO move to nn-dataset
-mslk==1.3.0 # TODO move to nn-dataset
-nn-dataset>=2.2.14
+nn-dataset>=2.2.15
 # nn-dataset @ git+https://github.com/ABrain-One/nn-dataset@main
+# ---- NN Dataset versions ----
+torch==2.13.0
+torchvision==0.28.0
+mslk==1.3.0
+diffusers==0.41.0
+transformers==5.17.0
 
 nn-rank>=1.0.2
 nn-rag>=2.2.4
