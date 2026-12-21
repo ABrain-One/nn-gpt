@@ -30,6 +30,19 @@ WORKER_MEMORY_ABORT_EXIT_CODE = 17
 # The worker's host-floor abort, kept in step with nneval_worker_bootstrap.
 WORKER_HOST_FLOOR_EXIT_CODE = 18
 
+_HOST_MEMORY_ABORT_PHRASES = (
+    "because the host was close to out of memory",
+    "itself grew past its limit",
+    "memory guard aborted",
+)
+
+
+def _is_device_oom(error) -> bool:
+    text = str(error or "").lower()
+    if any(phrase in text for phrase in _HOST_MEMORY_ABORT_PHRASES):
+        return False
+    return "out of memory" in text
+
 
 def _safe_int_env(name: str, default: int) -> int:
     raw = os.environ.get(name)
@@ -888,7 +901,7 @@ class _NNEvalWorkerPool:
             "model_id": str(entry["payload"].get("model_id", "")),
             "error": str(error),
             "traceback": "",
-            "is_oom": "out of memory" in str(error).lower(),
+            "is_oom": _is_device_oom(error),
             "worker_slot": int(worker_slot),
             "assigned_gpu": assigned_gpu,
             "worker_device": str(worker_device),
@@ -1321,7 +1334,7 @@ def _persistent_nneval_worker_entry(conn, assigned_gpu: Optional[int], assigned_
                     "model_id": str(request.get("model_id", "")),
                     "error": f"{type(exc).__name__}: {exc}",
                     "traceback": traceback.format_exc(),
-                    "is_oom": "out of memory" in str(exc).lower(),
+                    "is_oom": _is_device_oom(exc),
                 }
             finally:
                 _clear_cuda_state()

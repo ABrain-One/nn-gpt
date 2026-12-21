@@ -1928,8 +1928,8 @@ def reset_run_dir(base_dir, dry_run=False):
     import shutil
     from ab.gpt.util.data.LemurSubmission import archive_submission
     archive_submission(base_dir)
-    from ab.gpt.util.data.RunArchive import archive_run_results
-    archive_run_results(base_dir)
+    from ab.gpt.util.data.RunArchive import archive_run_results, archive_run_log
+    archive_run_log(archive_run_results(base_dir))
     try:
         shutil.rmtree(base_dir)
         print(f"[RUN RESET] Removed the previous run directory: {base_dir}")

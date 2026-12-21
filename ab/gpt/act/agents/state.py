@@ -27,6 +27,7 @@ class AgentState(BaseModel):
     # ---- Loop Control ----
     current_epoch: Optional[int] = None
     llm_tune_epochs: Optional[int] = None
+    epoch_end: Optional[int] = None
     skip_epoch: Optional[int] = None
     next_action: Optional[str] = None
     status: Optional[str] = None

@@ -7,6 +7,7 @@ from typing import Optional
 import torch
 from ab.nn.util.Util import release_memory
 import ab.gpt.util.training_runtime as TrainingRuntime
+from ab.gpt.util.TrainerTeardown import release_trainer, unpage_bnb_optimizers
 from datasets import Dataset
 from peft import (
     LoraConfig,
@@ -170,9 +171,6 @@ class LoRA:
         else:
             self.peft_config = peft_config
 
-        if init_adapter and use_unsloth:
-            raise ValueError("init_adapter (NNGPT_CARRY_ADAPTER) is not supported with unsloth")
-
         if use_unsloth:
             # Use Unsloth's native LoRA attachment (keeps bfloat16 dtypes)
             try:
@@ -202,6 +200,9 @@ class LoRA:
                 use_unsloth = False
                 self._use_unsloth = False
 
+        if use_unsloth and init_adapter:
+            self._load_adapter_into_unsloth(init_adapter)
+
         if not use_unsloth:
             # Standard PEFT flow for non-Unsloth models
             self.model = prepare_model_for_kbit_training(self.model)
@@ -221,6 +222,58 @@ class LoRA:
         print(f"[LoRA] Adapters attached. Effective target_modules: {target_modules}")
         print("[LoRA] Trainable parameter summary:")
         print_trainable_parameters(self.peft_model)
+
+    def _load_adapter_into_unsloth(self, init_adapter):
+        import json
+        from safetensors.torch import load_file
+        from peft import set_peft_model_state_dict
+
+        src = Path(init_adapter)
+        weights = src / "adapter_model.safetensors"
+        if not weights.exists():
+            raise FileNotFoundError(f"[LoRA] no adapter_model.safetensors in {src}")
+
+        cfg_path = src / "adapter_config.json"
+        if cfg_path.exists():
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            live = {"r": self.peft_config.r,
+                    "lora_alpha": self.peft_config.lora_alpha,
+                    "target_modules": set(self.peft_config.target_modules or ())}
+            mismatch = {}
+            for key in ("r", "lora_alpha"):
+                if key in saved and saved[key] != live[key]:
+                    mismatch[key] = (saved[key], live[key])
+            saved_targets = saved.get("target_modules")
+            if saved_targets is not None and set(saved_targets) != live["target_modules"]:
+                mismatch["target_modules"] = (sorted(set(saved_targets)),
+                                              sorted(live["target_modules"]))
+            if mismatch:
+                raise RuntimeError(
+                    f"[LoRA] adapter at {src} does not match this run's LoRA "
+                    f"config, so it cannot be continued: {mismatch}. Either "
+                    f"restore the config the adapter was trained with, or "
+                    f"start a new run (NNGPT_CHUNK_FRESH=1).")
+
+        state = load_file(str(weights))
+        expected = {name for name, _ in self.peft_model.named_parameters()
+                    if ".lora_A." in name or ".lora_B." in name}
+        result = set_peft_model_state_dict(self.peft_model, state)
+        unexpected = list(getattr(result, "unexpected_keys", None) or [])
+        if unexpected:
+            raise RuntimeError(
+                f"[LoRA] adapter at {src} holds {len(unexpected)} tensor(s) "
+                f"this model has no place for, e.g. {unexpected[:3]}")
+        missing = [k for k in (getattr(result, "missing_keys", None) or [])
+                   if ".lora_A." in k or ".lora_B." in k]
+        if missing:
+            raise RuntimeError(
+                f"[LoRA] adapter at {src} left {len(missing)} LoRA tensor(s) "
+                f"at their fresh initialisation, e.g. {missing[:3]}")
+        if expected and not state:
+            raise RuntimeError(f"[LoRA] adapter at {src} is empty")
+        print(f"[LoRA] Continuing adapter from {src}: "
+              f"{len(state)} tensor(s) loaded into {len(expected)} LoRA "
+              f"parameter(s)", flush=True)
 
     def train(
             self,
@@ -423,6 +476,8 @@ class LoRA:
                 data_collator=collator
             )
 
+        unpage_bnb_optimizers()
+
         # verifying the datatypes before training
         dtypes = {}
         for _, p in self.peft_model.named_parameters():
@@ -485,6 +540,7 @@ class LoRA:
 
         # Free memory for merging weights
         # del self.model  (peft_model still holds a ref, so this would not free GPU memory)
+        release_trainer(trainer, label=checkpoint_label)
         del trainer
         release_memory()
         # Put the shared tokenizer back the way generation needs it.

@@ -28,6 +28,8 @@ import ab.nn.api as lemur
 import deepspeed
 from ab.nn.util.Util import release_memory, create_file
 from ab.gpt.util.HostMemory import release_host_memory
+import ab.gpt.util.RunGuard as RunGuard
+import ab.gpt.util.LeakProbe as LeakProbe
 from peft import PeftModel
 from tqdm import tqdm
 
@@ -1947,6 +1949,7 @@ def evaluate_step(state: AgentState) -> dict:
     """Thin agent wrapper — all logic lives in _evaluate_epoch()."""
     epoch = state["current_epoch"]
     out_path = epoch_dir(epoch)
+    RunGuard.exit_if_needed(epoch, label="before evaluation", mid_cycle=True)
     print(f"[INFO] Evaluating at epoch {epoch}")
 
     results = _evaluate_epoch(
@@ -2171,6 +2174,13 @@ def finetune_step(state: AgentState) -> dict:
     if vllm_engine is not None:
         vllm_engine.fallback = chat_bot
 
+    RunGuard.stamp_epoch(
+        os.environ.get("NNGPT_CHUNK_STATE_DIR")
+        or (Path(epoch_dir(epoch)).parent.parent / "chunk_state"),
+        epoch)
+    LeakProbe.probe(epoch, label="end of cycle")
+    RunGuard.exit_if_needed(epoch, label="end of cycle")
+
     return {
         "model": model,
         "chat_bot": vllm_engine if vllm_engine is not None else chat_bot,
@@ -2276,6 +2286,9 @@ def tune(
         print(f"[EVOLUTION] Using base model from config: {base_model_name}")
 
     llm_tune_epochs = int(num_cycles) if num_cycles is not None else 100
+    epoch_offset = int(os.environ.get("NNGPT_EPOCH_OFFSET", "0") or 0)
+    epoch_end = int(os.environ.get("NNGPT_EPOCH_END", "0") or 0) or llm_tune_epochs
+    epoch_end = min(epoch_end, llm_tune_epochs)
     if context_length is None:
         context_length = config.get("default_context_length")
     unsloth_max_input_length = max_input_length
@@ -2301,11 +2314,46 @@ def tune(
     epoch_root_path = Path(epoch_root).expanduser() if epoch_root else epoch_dir()
     print(f"[EVOLUTION] Epoch root: {epoch_root_path}")
 
+    from ab.gpt.util.ChunkedRun import resume_requested
+
     def run_epoch_dir(*parts):
         out = epoch_root_path
         for part in parts:
             out = out / f"A{part}"
         return out
+
+    if resume_requested() and epoch_offset == 0:
+        from ab.gpt.util.ResumeState import (highest_epoch_dir, resolve_offset,
+                                             state_dir_path)
+        _state_dir = state_dir_path(epoch_root_path)
+        _resolved = resolve_offset(epoch_root_path, _state_dir, base_model_name)
+        _highest = highest_epoch_dir(epoch_root_path)
+        if _resolved > 0:
+            epoch_offset = _resolved
+            if epoch_end <= epoch_offset:
+                epoch_end = llm_tune_epochs
+            print(f"[resume] NNGPT_CHUNK_RESUME=1: {_resolved} finished epoch(s) "
+                  f"found under {epoch_root_path}; continuing at epoch "
+                  f"{epoch_offset} of {llm_tune_epochs}", flush=True)
+        elif _highest >= 0:
+            raise SystemExit(
+                f"[resume] NNGPT_CHUNK_RESUME=1, but no finished epoch could be "
+                f"read under {epoch_root_path}: the highest epoch directory is "
+                f"A{_highest} and none of A0..A{_highest} holds an "
+                f"adapter_config.json. Starting now would overwrite them and "
+                f"retrain from the base model. Move or delete that directory to "
+                f"start a new run, or point NNGPT_EPOCH_OFFSET at the epoch to "
+                f"continue from.")
+        else:
+            print("[resume] NNGPT_CHUNK_RESUME=1, but no finished epoch was "
+                  "found; starting a new run at epoch 0", flush=True)
+
+    if epoch_offset >= llm_tune_epochs:
+        print(f"[resume] All {llm_tune_epochs} epoch(s) are already finished "
+              f"under {epoch_root_path}; nothing to do. Raise the cycle count "
+              f"(NNGPT_CYCLES) to continue, or unset NNGPT_CHUNK_RESUME to "
+              f"start a new run.", flush=True)
+        return
 
     with open(conf_test_dir / nn_gen_conf) as prompt_file:
         prompt_dict = json.load(prompt_file)
@@ -2341,6 +2389,10 @@ def tune(
         chat_template_path=chat_template_path,
     )
 
+    if epoch_offset > 0:
+        llm_path = str(run_epoch_dir(epoch_offset - 1) / base_model_name)
+        os.environ["NNGPT_CARRY_ADAPTER"] = "1"
+        print(f"[chunk] continuing at epoch {epoch_offset} from {llm_path}", flush=True)
     model = model_loader.get_model()
     tokenizer = model_loader.get_tokenizer()
     trainer_resume_checkpoint = _resolve_tune_resume_trainer_checkpoint(
@@ -2404,8 +2456,9 @@ def tune(
     state = AgentState(
         experiment_id=nn_name_prefix or "exp_default",
         nn_name_prefix=nn_name_prefix,
-        current_epoch=0,
+        current_epoch=epoch_offset,
         llm_tune_epochs=llm_tune_epochs,
+        epoch_end=epoch_end,
         skip_epoch=skip_epoch,
         next_action="generate",
         status="pending",
@@ -2461,13 +2514,14 @@ def tune(
     # (ab/gpt/act/tune/Tune.py) before this function is entered; see
     # EpochStats.reset_run_artifacts. Doing it there keeps every tune()
     # backend -- Tune, Tune_Onnx, Tune_prun -- on the same signature.
-    shutil.rmtree(epoch_root_path, ignore_errors=True)
+    if epoch_offset == 0 and not resume_requested():
+        shutil.rmtree(epoch_root_path, ignore_errors=True)
 
     if use_agents:
         from ab.gpt.act.agents.run_agent import run_agent_controller
         return run_agent_controller(state)
 
-    for epoch in range(llm_tune_epochs):
+    for epoch in range(epoch_offset, epoch_end):
         print(f'[INFO]Start Epoch {epoch}')
         out_path = run_epoch_dir(epoch)
         if epoch < skip_epoch:
@@ -2490,6 +2544,9 @@ def tune(
 
             if vllm_engine is not None:
                 vllm_engine.release(model)
+
+            RunGuard.exit_if_needed(epoch, label="before evaluation",
+                                    mid_cycle=True)
 
             _evaluate_epoch(
                 epoch,
@@ -2542,6 +2599,13 @@ def tune(
         # something started being kept.
         release_host_memory(label=f"cycle {epoch}")
 
+        RunGuard.stamp_epoch(
+            os.environ.get("NNGPT_CHUNK_STATE_DIR")
+            or (epoch_root_path.parent / "chunk_state"),
+            epoch)
+        LeakProbe.probe(epoch, label="end of cycle")
+        RunGuard.exit_if_needed(epoch, label="end of cycle")
+
     # Closing validation pass for the classic loop, mirroring the agent path:
     # the loop fine-tunes after evaluating, so without this the final adapter
     # is never generated from, never validated and never recorded.
@@ -2550,7 +2614,7 @@ def tune(
     skip_closing = _env_on("NNGPT_SKIP_CLOSING_EVAL")
     if skip_closing and not skip_lm_finetune and llm_tune_epochs > 0:
         print(f'[INFO] Closing validation pass skipped (NNGPT_SKIP_CLOSING_EVAL=1)')
-    if not skip_lm_finetune and llm_tune_epochs > 0 and not skip_closing:
+    if not skip_lm_finetune and llm_tune_epochs > 0 and not skip_closing and epoch_end >= llm_tune_epochs:
         final_epoch = llm_tune_epochs
         print(f'[INFO] Closing validation pass for the final adapter (epoch {final_epoch})')
         out_path = run_epoch_dir(final_epoch)

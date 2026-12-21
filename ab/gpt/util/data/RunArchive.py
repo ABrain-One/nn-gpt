@@ -22,7 +22,13 @@ ARCHIVE_NAME = "ab_results"
 ARCHIVED_FILES = (
     ("epoch_statistics.png", ""),
     ("epoch_tracker.json", "ab_stat"),
+    ("cycle_results.json", "ab_stat"),
+    ("generation_seeds.json", "ab_stat"),
+    ("run_config.json", "ab_stat"),
 )
+
+LOG_SUB = "ab_log"
+LOG_STEM = "run"
 
 INDEX_DIGITS = 4
 
@@ -45,6 +51,12 @@ def next_index(archive: Path) -> int:
     pairing a figure with another run's records.
     """
     highest = 0
+    log_directory = _destination(archive, LOG_SUB)
+    if log_directory.is_dir():
+        for path in log_directory.glob(f"{LOG_STEM}_*.log"):
+            tail = path.stem[len(LOG_STEM) + 1:]
+            if tail.isdigit():
+                highest = max(highest, int(tail))
     for name, sub in ARCHIVED_FILES:
         stem, suffix = Path(name).stem, Path(name).suffix
         directory = _destination(archive, sub)
@@ -91,3 +103,38 @@ def archive_run_results(base_dir, archive=None):
     print(f"[RESULTS] Run #{index} archived to {archive}: "
           + ", ".join(p.name for p in moved))
     return index
+
+
+def archive_run_log(index=None, log_dir=None, archive=None):
+    """Move the previous run's console log into the numbered archive.
+
+    Called after ``archive_run_results`` so the log carries the SAME number as
+    the plot and statistics of the run that produced it. Never raises.
+    """
+    try:
+        from ab.gpt.util.Logs import previous_logs
+        stale = previous_logs(log_dir)
+    except Exception as exc:
+        print(f"[RESULTS] Could not look for the previous run log: {exc}")
+        return None
+    if not stale:
+        return None
+
+    try:
+        archive = Path(archive) if archive is not None else archive_dir_path()
+        directory = _destination(archive, LOG_SUB)
+        directory.mkdir(parents=True, exist_ok=True)
+        number = int(index) if index is not None else next_index(archive)
+        moved = []
+        for position, source in enumerate(stale):
+            tail = "" if position == 0 else f"_{position}"
+            target = directory / f"{LOG_STEM}_{number:0{INDEX_DIGITS}d}{tail}.log"
+            shutil.move(str(source), str(target))
+            moved.append(target)
+    except Exception as exc:
+        print(f"[RESULTS] Could not archive the run log: {exc}")
+        return None
+
+    print(f"[RESULTS] Run #{number} log archived to {directory}: "
+          + ", ".join(p.name for p in moved))
+    return number

@@ -1333,6 +1333,7 @@ class VLLMGeneration:
         self.engine = None
         self.fallback = None
         self._build_failed = False
+        self._built_once = False
         self._parked_device = None
 
     @property
@@ -1393,10 +1394,17 @@ class VLLMGeneration:
                 required_gib=required_gib,
             )
             if self.engine is None:
+                if self._built_once:
+                    from ab.gpt.util import RunGuard
+                    RunGuard.request_restart(
+                        "the vLLM engine built in an earlier cycle of this "
+                        "process no longer fits on the card")
+                    RunGuard.exit_if_needed(None, label="engine rebuild failed")
                 self._build_failed = True
                 unpark_trainer(trainer_model, self._parked_device)
                 self._parked_device = None
                 return
+            self._built_once = True
             self.engine.set_adapter(adapter_path)
             return
         self.engine.wake_up(adapter_path)

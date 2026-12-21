@@ -19,7 +19,14 @@ def manager_node(state: AgentState) -> Dict[str, Any]:
 
     epoch = state.get("current_epoch", 0)
     total_epochs = state.get("llm_tune_epochs", 1)
+    stop_at = state.get("epoch_end") or total_epochs
     next_action = state.get("next_action", "generate")
+
+    if epoch >= stop_at and stop_at < total_epochs:
+        print(f"[MANAGER] Epoch window {stop_at} reached ({epoch} of "
+              f"{total_epochs} total). Ending this process; the supervisor "
+              f"continues the run.")
+        return {"next_action": "end"}
 
     # Stop condition. The cycle order is generate -> evaluate -> fine-tune, so
     # when the counter runs out the most recent fine-tune has not been measured

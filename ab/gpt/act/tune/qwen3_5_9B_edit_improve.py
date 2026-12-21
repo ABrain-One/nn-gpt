@@ -79,6 +79,10 @@ NN_NAME_PREFIX = "llm"
 
 TEST_NN = 30
 
+CYCLES = int(os.environ.get("NNGPT_CYCLES", "16") or 16)
+
+CYCLES_PER_PROCESS = int(os.environ.get("NNGPT_CYCLES_PER_PROCESS", "8") or 8)
+
 #: How many of the 30 test baselines may come from one architecture group --
 #: the MinHash similarity cluster the corpus recorded, or the name prefix when
 #: it recorded none.
@@ -295,8 +299,17 @@ def sweep_legacy_transforms() -> int:
     return len(removed)
 
 
+def _continuing() -> bool:
+    from ab.gpt.util.ChunkedRun import resume_requested
+    if resume_requested():
+        return True
+    if int(os.environ.get("NNGPT_EPOCH_OFFSET", "0") or 0) > 0:
+        return True
+    return os.environ.get("NNGPT_CHUNK_CONTINUE", "").strip() == "1"
+
+
 def prepare(offline_root=None) -> dict:
-    if CORPUS_DIR.exists():
+    if CORPUS_DIR.exists() and not _continuing():
         print(f"[edit-improve] removing the previous corpus: {CORPUS_DIR}", flush=True)
         shutil.rmtree(CORPUS_DIR, ignore_errors=True)
 
@@ -311,21 +324,27 @@ def prepare(offline_root=None) -> dict:
     # cycle, which is the opposite of a frozen test set.
     os.environ.setdefault("NNGPT_HOLDOUT_EXCLUDE_PREFIXES", NN_NAME_PREFIX)
 
-    stats = edit_pairs.build(
-        out_dir=str(CORPUS_DIR), task=TASK, dataset=DATASET, metric=METRIC,
-        epoch=EPOCH, nn_prefixes=NN_PREFIXES,
-        min_observed_gain=MIN_OBSERVED_GAIN,
-        max_changed_lines=MAX_CHANGED_LINES, bands=BANDS,
-        min_holdout=TEST_NN, holdout_min_per_family=HOLDOUT_MIN_PER_FAMILY,
-        pinned_seed_file=str(SEED_FILE), offline_root=offline_root)
-    print(f"[edit-improve] corpus: {stats}")
+    stats_file = CORPUS_DIR / "prepare_stats.json"
+    if _continuing():
+        stats = json.loads(stats_file.read_text(encoding="utf-8"))
+        emit_test_config(str(Path(conf_test_dir) / TEST_CONF))
+    else:
+        stats = edit_pairs.build(
+            out_dir=str(CORPUS_DIR), task=TASK, dataset=DATASET, metric=METRIC,
+            epoch=EPOCH, nn_prefixes=NN_PREFIXES,
+            min_observed_gain=MIN_OBSERVED_GAIN,
+            max_changed_lines=MAX_CHANGED_LINES, bands=BANDS,
+            min_holdout=TEST_NN, holdout_min_per_family=HOLDOUT_MIN_PER_FAMILY,
+            pinned_seed_file=str(SEED_FILE), offline_root=offline_root)
+        print(f"[edit-improve] corpus: {stats}")
+        stats_file.write_text(json.dumps(stats, default=str), encoding="utf-8")
 
-    emit_test_config(str(Path(conf_test_dir) / TEST_CONF))
-    emit_pinned_seeds(str(CORPUS_DIR), str(SEED_FILE), n=TEST_NN)
-    edit_pairs.emit_seed_context(
-        str(SEED_FILE), str(CORPUS_DIR / "seed_context.json"),
-        task=TASK, dataset=DATASET, metric=METRIC, epoch=EPOCH,
-        band=BANDS[0], nn_prefixes=NN_PREFIXES)
+        emit_test_config(str(Path(conf_test_dir) / TEST_CONF))
+        emit_pinned_seeds(str(CORPUS_DIR), str(SEED_FILE), n=TEST_NN)
+        edit_pairs.emit_seed_context(
+            str(SEED_FILE), str(CORPUS_DIR / "seed_context.json"),
+            task=TASK, dataset=DATASET, metric=METRIC, epoch=EPOCH,
+            band=BANDS[0], nn_prefixes=NN_PREFIXES)
     pinned = json.loads(Path(SEED_FILE).read_text(encoding="utf-8"))["nn"]
     if len(pinned) != TEST_NN:
         raise RuntimeError(f"seed file holds {len(pinned)}, expected {TEST_NN}")
@@ -460,7 +479,17 @@ def prepare(offline_root=None) -> dict:
 
 
 def main():
+    from ab.gpt.util.ChunkedRun import run_chunked
+    if run_chunked(__name__ if __name__ != "__main__" else "ab.gpt.act.tune.qwen3_5_9B_edit_improve",
+                   CYCLES, CYCLES_PER_PROCESS, CORPUS_DIR.parent / "chunk_state",
+                   epoch_root=Path(nngpt_dir) / "llm" / "epoch"):
+        return
     prepare(offline_root=None)
+
+    # os.environ.setdefault("NNGPT_CHUNK_RESUME", "1")
+    os.environ.setdefault("NNGPT_CYCLES", "2000")
+    # os.environ.setdefault("NNGPT_LEAK_PROBE", "cheap")
+
     TuneNNGen.main(
         llm_conf='qwen3.5_9b.json',
         nn_gen_conf=TEST_CONF,
@@ -475,7 +504,7 @@ def main():
         # retrained on the same 2,141 rows. Keeping a distinct prefix also keeps
         # this run's own output telling apart from the seed corpus.
         nn_name_prefix=NN_NAME_PREFIX,
-        cycles=16,
+        cycles=CYCLES,
         num_train_epochs=1,
         context_length=CONTEXT_LENGTH,
         sft_max_length=SFT_MAX_LENGTH,

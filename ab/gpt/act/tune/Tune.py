@@ -205,7 +205,13 @@ def main(num_train_epochs=NUM_TRAIN_EPOCHS, lr_scheduler=LR_SCHEDULER, max_grad_
          llmatic=LLMATIC, llmatic_crossover_every=LLMATIC_CROSSOVER_EVERY):
 
     from ab.gpt.util.Logs import start_run_log
-    start_run_log()
+    import os as _os
+    from ab.gpt.util.ChunkedRun import resume_requested
+    _chunk_continues = (
+        resume_requested()
+        or int(_os.environ.get('NNGPT_EPOCH_OFFSET', '0') or 0) > 0
+        or _os.environ.get('NNGPT_CHUNK_LOG_APPEND', '') == '1')
+    start_run_log(clear=not _chunk_continues)
 
     if num_cycles is not None:
         cycles = int(num_cycles)
@@ -576,7 +582,7 @@ use_backbone={use_backbone}, enable_merge={enable_merge}, classification_mode={c
     # for any of them that had not been updated. Doing it at the call site
     # keeps every backend working and needs no signature change.
     import os
-    resuming = bool(peft or (skip_epoches or 0) > 0
+    resuming = bool(peft or (skip_epoches or 0) > 0 or _chunk_continues
                     or os.environ.get("NNGPT_TRAIN_RESUME_TRAINER_CHECKPOINT"))
     # Seed pinning is configured here for the same reason: nn_gen() reads it,
     # but tune() cannot carry a new keyword without breaking the Tune_Onnx and
@@ -611,8 +617,9 @@ use_backbone={use_backbone}, enable_merge={enable_merge}, classification_mode={c
         except Exception as exc:
             print(f"[RUN RESET] Skipped: {exc}")
     elif resuming:
-        print("[RUN RESET] Resuming an existing run: previous statistics kept "
-              "(--peft, --skip_epoches or a trainer checkpoint is set)")
+        print("[RUN RESET] Resuming an existing run: the run directory, the "
+              "statistics, the plot and the run log are kept in place and "
+              "continued")
     else:
         print("[RUN RESET] Disabled: previous statistics kept")
 

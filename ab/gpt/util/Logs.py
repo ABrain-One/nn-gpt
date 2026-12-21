@@ -27,6 +27,7 @@ from pathlib import Path
 from ab.nn.util.Const import out_dir
 
 LOG_NAME = 'run.log'
+PREVIOUS_SUFFIX = '.prev'
 
 _started = None
 
@@ -40,18 +41,30 @@ def log_dir_path(log_dir=None):
 
 
 def clear_logs(log_dir=None):
-    """Delete the previous run's logs. Returns how many were removed."""
+    """Set the previous run's logs aside. Returns how many were set aside."""
     directory = log_dir_path(log_dir)
     if not directory.is_dir():
         return 0
-    removed = 0
+    kept = 0
     for stale in directory.glob('*.log'):
         try:
-            stale.unlink()
-            removed += 1
+            stale.replace(stale.with_suffix(stale.suffix + PREVIOUS_SUFFIX))
+            kept += 1
         except Exception as exc:
-            print(f'[RUN LOG] Could not remove {stale}: {exc}')
-    return removed
+            print(f'[RUN LOG] Could not set aside {stale}: {exc}')
+            try:
+                stale.unlink()
+                kept += 1
+            except Exception as exc2:
+                print(f'[RUN LOG] Could not remove {stale}: {exc2}')
+    return kept
+
+
+def previous_logs(log_dir=None):
+    directory = log_dir_path(log_dir)
+    if not directory.is_dir():
+        return []
+    return sorted(directory.glob('*.log' + PREVIOUS_SUFFIX))
 
 
 def start_run_log(log_dir=None, clear=True):
@@ -69,7 +82,7 @@ def start_run_log(log_dir=None, clear=True):
         directory.mkdir(parents=True, exist_ok=True)
         removed = clear_logs(directory) if clear else 0
         path = directory / LOG_NAME
-        handle = open(path, 'wb', buffering=0)
+        handle = open(path, 'wb' if clear else 'ab', buffering=0)
     except Exception as exc:
         print(f'[RUN LOG] Disabled, could not open the log file: {exc}')
         return None
@@ -127,6 +140,7 @@ def start_run_log(log_dir=None, clear=True):
     _started = path
 
     print(f'[RUN LOG] {path}'
-          + (f' (cleared {removed} log file(s) from the previous run)' if removed else ''))
+          + (f' ({removed} log file(s) from the previous run set aside for the '
+             f'archive)' if removed else ''))
     print(f'[RUN LOG] started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}')
     return path
