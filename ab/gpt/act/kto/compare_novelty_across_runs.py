@@ -32,9 +32,15 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from ab.gpt.act.kto.plot_kto_cycles import failed_generation_ids
 from ab.gpt.act.kto.reeval_novelty_cycles import (
     _gen_dirs, _read_gen_code, _gen_code_file,
 )
+
+
+def _run_gen_dirs(cycle_dir: Path) -> List[Path]:
+    failed = failed_generation_ids(cycle_dir)
+    return [gd for gd in _gen_dirs(cycle_dir) if gd.name not in failed]
 
 
 def _trace_worker(job: Tuple[str, dict]) -> Tuple[str, Optional[str]]:
@@ -140,7 +146,7 @@ def present_cycles(run_path: Path, max_cycle: int) -> List[int]:
 
 def _iter_gen_files(run_path: Path, max_cycle: int):
     for orig in present_cycles(run_path, max_cycle):
-        for gd in _gen_dirs(run_path / f"cycle_{orig}"):
+        for gd in _run_gen_dirs(run_path / f"cycle_{orig}"):
             cf = _gen_code_file(gd)
             if cf is not None:
                 yield orig, cf
@@ -187,7 +193,8 @@ def compute_graph_hashes(all_files: List[str], gate: dict, cache_file: Path,
 
 def novelty_per_cycle(run_path: Path, max_cycle: int, threshold: float,
                       sim_db_task: str, sim_db_dataset: str,
-                      graph_hashes: Dict[str, Optional[str]]
+                      graph_hashes: Dict[str, Optional[str]],
+                      per_candidate: Optional[list] = None
                       ) -> Dict[int, Optional[Dict[str, int]]]:
     """Stream cycles in order; per cycle count base-novel and graph-novel generations."""
     from ab.gpt.act.kto.similarity_penalty import SimilarityIndex
@@ -200,7 +207,7 @@ def novelty_per_cycle(run_path: Path, max_cycle: int, threshold: float,
     # The novelty values are still computed against the true prior generations.
     for new, orig in enumerate(present_cycles(run_path, max_cycle), start=1):
         base_novel = graph_novel = total = 0
-        for gd in _gen_dirs(run_path / f"cycle_{orig}"):
+        for gd in _run_gen_dirs(run_path / f"cycle_{orig}"):
             cf = _gen_code_file(gd)
             if cf is None:
                 continue
@@ -208,16 +215,23 @@ def novelty_per_cycle(run_path: Path, max_cycle: int, threshold: float,
             if not code or not code.strip():
                 continue
             total += 1
-            if idx.nearest_jaccard(code) < threshold:
+            jac = idx.nearest_jaccard(code)
+            b_new = jac < threshold
+            if b_new:
                 base_novel += 1
             idx.add(code)
             h = graph_hashes.get(str(cf))
             if h is None:                       # untraceable → fail open (novel)
+                g_new = True
                 graph_novel += 1
             else:
-                if h not in graph_seen:
+                g_new = h not in graph_seen
+                if g_new:
                     graph_novel += 1
                 graph_seen.add(h)
+            if per_candidate is not None:
+                per_candidate.append((new, orig, gd.name, int(b_new), int(g_new), h or "",
+                                      round(float(jac), 4)))
         out[new] = {"base_novel": base_novel, "graph_novel": graph_novel,
                     "total": total, "orig": orig}
     return out
@@ -293,11 +307,13 @@ def main() -> None:
                                         out_dir / "graph_hash_cache.json", args.workers)
 
     results: Dict[str, Dict[int, Optional[Dict[str, int]]]] = {}
+    per_candidate: Dict[str, list] = {}
     for label, path in runs:
         print(f"[novelty] {label} …", flush=True)
+        per_candidate[label] = []
         results[label] = novelty_per_cycle(
             path, args.max_cycle, args.sim_threshold,
-            args.sim_db_task, args.sim_db_dataset, graph_hashes)
+            args.sim_db_task, args.sim_db_dataset, graph_hashes, per_candidate[label])
 
     cap = f" (first {args.max_cycle} present cycles)" if args.max_cycle and args.max_cycle > 0 else ""
     _plot(results, "base_novel",
@@ -317,6 +333,16 @@ def main() -> None:
                 w.writerow([label, cyc, d.get("orig", cyc), d["total"],
                             d["base_novel"], d["graph_novel"]])
     print(f"Wrote {csv_path}")
+
+    cand_path = out_dir / "novelty_per_candidate.csv"
+    with open(cand_path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["run", "cycle", "orig_cycle", "model_id", "base_novel", "graph_novel",
+                    "wl_hash", "nearest_jaccard"])
+        for label in sorted(per_candidate):
+            for row in per_candidate[label]:
+                w.writerow([label, *row])
+    print(f"Wrote {cand_path}")
 
 
 if __name__ == "__main__":

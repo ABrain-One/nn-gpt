@@ -174,6 +174,20 @@ def _acc_from_eval_info(payload: Dict[str, Any]) -> Optional[float]:
         return None
 
 
+def failed_generation_ids(cycle_dir: Path) -> set:
+    """model_ids whose generation record says ok=false. A resumed generation pass can leave
+    a stale new_nn.py (and its evaluation) in such a folder; it is not part of the run."""
+    f = cycle_dir / "generation_records.jsonl"
+    if not f.exists():
+        return set()
+    ok: Dict[str, Any] = {}
+    for line in f.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            ok[r.get("model_id")] = r.get("ok")
+    return {m for m, v in ok.items() if v is False}
+
+
 def load_per_model_accuracies(cycles_dir: Optional[Path]) -> Dict[int, List[float]]:
     """{cycle: [per-model accuracies]} from cycle_<n>/nneval/*/eval_info.json (if present)."""
     accs: Dict[int, List[float]] = {}
@@ -184,8 +198,11 @@ def load_per_model_accuracies(cycles_dir: Optional[Path]) -> Dict[int, List[floa
             n = int(cycle_dir.name.split("_")[1])
         except (IndexError, ValueError):
             continue
+        failed = failed_generation_ids(cycle_dir)
         vals: List[float] = []
-        for info in (cycle_dir / "nneval").glob("*/eval_info.json"):
+        for info in sorted((cycle_dir / "nneval").glob("*/eval_info.json")):
+            if info.parent.name in failed:
+                continue
             try:
                 a = _acc_from_eval_info(json.loads(info.read_text(encoding="utf-8")))
             except Exception:  # noqa: BLE001
@@ -272,10 +289,10 @@ def plot_separate(cycles: List[Dict[str, Any]], out_dir: Path,
     counts = [int(r["pass_acc"]) for r in cycles]
     fig, ax = plt.subplots(figsize=(10, 5))
     ax.bar(xs, counts, width=0.6, color="#2ca02c",
-           label=f"Valid (compiled + ≥{run_threshold*100:.0f}%)")
+           label=f"Valid (compiled + ≥{run_threshold*100:g}%)")
     for x, c in zip(xs, counts):
         ax.text(x, c, str(c), ha="center", va="bottom", fontsize=8)
-    ax.set_title(f"Valid Models per Cycle (compiled + ≥{run_threshold*100:.0f}%, novelty-agnostic)")
+    ax.set_title(f"Valid Models per Cycle (compiled + ≥{run_threshold*100:g}%, novelty-agnostic)")
     ax.set_xlabel("Cycle"); ax.set_ylabel("Count")
     ax.grid(True, alpha=0.3, axis="y"); ax.legend(fontsize=10)
     vcount_path = out_dir / "kto_valid_count.png"
@@ -437,7 +454,7 @@ def main() -> None:
         # Mean accuracy over the ABOVE-threshold models (distinct from the ≥thr RATE
         # below) + its t-based 95% CI, saved into the card so the report can read it.
         am, alo, ahi = mean_t_ci(above)
-        above_str = (f" · Average (≥{run_threshold*100:.0f}%): {am*100:.2f}% "
+        above_str = (f" · Average (≥{run_threshold*100:g}%): {am*100:.2f}% "
                      f"[95% CI {alo*100:.2f}-{ahi*100:.2f}] (n={len(above)})"
                      if above else "")
         card = (f"Valid: {n_valid}/{denom} ({100.0 * n_valid / denom:.1f}%) · "
@@ -445,7 +462,7 @@ def main() -> None:
                 + above_str + " · "
                 f"Median: {_median(all_valid)*100:.2f}% · "
                 f"Best: {max(all_valid)*100:.2f}% · "
-                f"≥{run_threshold*100:.0f}%: {ge:.2f}%" + uniq_str)
+                f"≥{run_threshold*100:g}%: {ge:.2f}%" + uniq_str)
         try:
             print("  " + card)
         except UnicodeEncodeError:
