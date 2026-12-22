@@ -2,10 +2,11 @@
 """Pipeline-v2 models in NN Dataset (LEMUR) format, for contribution to nn-dataset.
 
 Every model that trained in the first MAX_CYCLE generations of a complete
-out_<run_prefix>_<config>_s<seed> run is a candidate (cycle_*/nneval/gen_*/eval_info.json).
+out_<run_prefix>_<config>_s<seed> run is a candidate (cycle_*/nneval/gen_*/eval_info.json),
+except leftovers of a resumed generation pass (generation record ok=false).
 Models are identified as nn-dataset does (ab.nn.util.Util.uuid4: the ArchUID architecture
 certificate); each architecture is exported once, with the trial of its earliest
-generation (ties: run name, then model id).
+generation (ties: run name, then model id) for every dataset it was trained on.
 
   <out>/nn/<prefix>-<id>.py
   <out>/train/<task>_<dataset>_<metric>_<prefix>-<id>/<epoch>.json    one trial record
@@ -13,7 +14,7 @@ generation (ties: run name, then model id).
   <out>/export_summary.json   settings, ArchUID source, per-run counts
 
 --previous keeps the files of architectures an earlier export already holds, so a later
-batch never changes a submitted record.
+batch never changes a submitted record; it only adds stat folders for new datasets.
 
   python -m ab.gpt.act.kto.export_nn_dataset --runs_root . --out nn_dataset_export \\
       --arch_uid_module .cache/nn_dataset/<commit>/ArchUID.py
@@ -30,6 +31,8 @@ import re
 import shutil
 import warnings
 from pathlib import Path
+
+from ab.gpt.act.kto.plot_kto_cycles import failed_generation_ids
 
 TRIAL_KEYS = ("accuracy", "batch", "dropout", "duration", "epoch", "lr", "metric_acc",
               "momentum", "transform", "uid")
@@ -88,22 +91,30 @@ def _complete(run_dir: Path, max_cycle: int) -> bool:
         return False
 
 
-def discover_runs(root: Path, prefixes, seed: int, subdir: str):
-    runs = []
-    for p in prefixes:
-        pat = re.compile(rf"^out_{re.escape(p)}_(.+)_s{seed}$")
-        for d in sorted(root.glob(f"out_{p}_*_s{seed}")):
-            run_dir = d / "nngpt" / subdir
-            if pat.match(d.name) and (run_dir / "v2_config.json").exists():
-                cfg = json.loads((run_dir / "v2_config.json").read_text(encoding="utf-8"))
-                runs.append((d.name, run_dir, cfg))
-    return runs
+def discover_runs(roots, prefixes, seeds, subdir: str):
+    runs = {}
+    for root in roots:
+        for p in prefixes:
+            for seed in seeds:
+                pat = re.compile(rf"^out_{re.escape(p)}_(.+)_s{seed}$")
+                for d in sorted(Path(root).glob(f"out_{p}_*_s{seed}")):
+                    run_dir = d / "nngpt" / subdir
+                    if not (pat.match(d.name) and (run_dir / "v2_config.json").exists()):
+                        continue
+                    if d.name in runs:
+                        raise SystemExit(f"{d.name} found under two run roots: {runs[d.name][1]}, {run_dir}")
+                    cfg = json.loads((run_dir / "v2_config.json").read_text(encoding="utf-8"))
+                    runs[d.name] = (d.name, run_dir, cfg)
+    return [runs[k] for k in sorted(runs)]
 
 
 def trained_models(run: str, run_dir: Path, cfg: dict, max_cycle: int):
+    """Trained models of a run and the number of skipped leftovers of resumed generations."""
+    rows, leftovers = [], 0
     for gen in range(1, max_cycle + 1):
         cdir = run_dir / f"cycle_{gen}"
         cands = {r.get("model_id"): r for r in _jsonl(cdir / "candidates.jsonl")}
+        failed = failed_generation_ids(cdir)
         for mdir in sorted((cdir / "nneval").glob("gen_*")):
             info_f, code_f = mdir / "eval_info.json", mdir / "new_nn.py"
             if not (info_f.exists() and code_f.exists()):
@@ -112,8 +123,11 @@ def trained_models(run: str, run_dir: Path, cfg: dict, max_cycle: int):
             args, res = info.get("eval_args", {}), info.get("eval_results", {})
             if res.get("accuracy") is None:
                 continue
+            if mdir.name in failed:
+                leftovers += 1
+                continue
             cand = cands.get(mdir.name, {})
-            yield {
+            rows.append({
                 "run": run, "generation": gen, "model_id": mdir.name, "code_file": code_f,
                 "task": args["task"], "dataset": args["dataset"], "metric": args["metric"],
                 "prm": args.get("prm", {}), "accuracy": res["accuracy"],
@@ -121,7 +135,8 @@ def trained_models(run: str, run_dir: Path, cfg: dict, max_cycle: int):
                 "base_model": cfg.get("base_model", ""), "rule": cfg.get("rule", ""),
                 "selection": cfg.get("selection", ""), "struct_archive": cfg.get("struct_archive", ""),
                 "anchors": cfg.get("anchors_per_generation", ""), "git_commit": cfg.get("git_commit", ""),
-            }
+            })
+    return rows, leftovers
 
 
 def trial_record(prm: dict) -> dict:
@@ -130,6 +145,10 @@ def trial_record(prm: dict) -> dict:
     if stat:
         rec["train_stat"] = stat
     return rec
+
+
+def stat_folder(o: dict) -> str:
+    return f"{o['task']}_{o['dataset']}_{o['metric']}_{o['name']}"
 
 
 def check_export(out: Path, prefix: str) -> list:
@@ -172,9 +191,9 @@ def check_export(out: Path, prefix: str) -> list:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Export pipeline-v2 models in NN Dataset format")
-    ap.add_argument("--runs_root", default=".")
+    ap.add_argument("--runs_root", nargs="+", default=["."])
     ap.add_argument("--run_prefixes", nargs="+", default=["v2", "v2qwen"])
-    ap.add_argument("--seed", type=int, default=43)
+    ap.add_argument("--seeds", nargs="+", type=int, default=[43])
     ap.add_argument("--subdir", default="pref_v2")
     ap.add_argument("--max_cycle", type=int, default=21)
     ap.add_argument("--prefix", default="divpo", help="NN Dataset name prefix")
@@ -190,12 +209,14 @@ def main() -> None:
     mod, mod_info = load_arch_uid(a.arch_uid_module)
     out = Path(a.out)
     runs_meta, occ = {}, []
-    for run, run_dir, cfg in discover_runs(Path(a.runs_root), a.run_prefixes, a.seed, a.subdir):
+    for run, run_dir, cfg in discover_runs(a.runs_root, a.run_prefixes, a.seeds, a.subdir):
         done = _complete(run_dir, a.max_cycle)
         runs_meta[run] = {"complete": done, "base_model": cfg.get("base_model", ""), "included": False}
         if done or a.include_incomplete:
-            rows = list(trained_models(run, run_dir, cfg, a.max_cycle))
-            runs_meta[run].update(included=True, trained=len(rows))
+            rows, leftovers = trained_models(run, run_dir, cfg, a.max_cycle)
+            runs_meta[run].update(included=True, root=str(run_dir.parent.parent.parent),
+                                  dataset=rows[0]["dataset"] if rows else "", trained=len(rows),
+                                  leftovers_skipped=leftovers)
             occ += rows
     if not occ:
         raise SystemExit("No trained models found in the selected runs.")
@@ -229,23 +250,30 @@ def main() -> None:
         for d in (prev / "train").glob(f"*_{name}"):
             shutil.copytree(d, tmp / "train" / d.name)
 
-    kept = 0
+    kept = added_to_previous = 0
     for name, members in groups.items():
         if name in prev_names:
             kept += 1
             keep_previous(name)
             for o in members:
                 o["exported"] = int((o["run"], o["model_id"], str(o["generation"])) in prev_rows)
-            continue
-        first = members[0]
+        else:
+            for o in members:
+                o["exported"] = 0
+            shutil.copyfile(members[0]["code_file"], tmp / "nn" / f"{name}.py")
+        firsts = {}
         for o in members:
-            o["exported"] = int(o is first)
-        shutil.copyfile(first["code_file"], tmp / "nn" / f"{name}.py")
-        sdir = tmp / "train" / f"{first['task']}_{first['dataset']}_{first['metric']}_{name}"
-        sdir.mkdir()
-        epoch = int(first["prm"].get("epoch", 1))
-        (sdir / f"{epoch}.json").write_text(json.dumps([trial_record(first["prm"])], indent=4),
-                                            encoding="utf-8")
+            firsts.setdefault(stat_folder(o), o)
+        for folder, o in firsts.items():
+            sdir = tmp / "train" / folder
+            if sdir.exists():
+                continue
+            sdir.mkdir()
+            epoch = int(o["prm"].get("epoch", 1))
+            (sdir / f"{epoch}.json").write_text(json.dumps([trial_record(o["prm"])], indent=4),
+                                                encoding="utf-8")
+            o["exported"] = 1
+            added_to_previous += name in prev_names
     # Architectures the earlier export holds but this one no longer covers stay as they were.
     carried = sorted(prev_names - groups.keys())
     for name in carried:
@@ -262,19 +290,24 @@ def main() -> None:
         w.writerows(sorted(occ, key=lambda o: (o["run"], o["generation"], o["model_id"])))
         # Rows of earlier exports that the selected runs no longer contain, so every
         # exported record keeps the trial it came from.
-        orphan = {n for n in prev_names & groups.keys() if not any(o["exported"] for o in groups[n])}
-        w.writerows(r for r in prev_manifest if r["name"] in set(carried)
-                    or (r["name"] in orphan and r["exported"] == "1"))
+        occ_keys = {(o["run"], o["model_id"], str(o["generation"])) for o in occ}
+        carried_set = set(carried)
+        w.writerows(r for r in prev_manifest if (r["run"], r["model_id"], r["generation"]) not in occ_keys
+                    and (r["exported"] == "1" or r["name"] in carried_set))
     for run, meta in runs_meta.items():
         if meta["included"]:
             meta["exported_records"] = sum(o["exported"] for o in occ if o["run"] == run)
     summary = {
-        "prefix": a.prefix, "max_cycle": a.max_cycle, "run_prefixes": a.run_prefixes, "seed": a.seed,
+        "prefix": a.prefix, "max_cycle": a.max_cycle, "runs_roots": a.runs_root,
+        "run_prefixes": a.run_prefixes, "seeds": a.seeds,
         "identity": "ab.nn.util.Util.uuid4 (ArchUID certificate)", "arch_uid_module": mod_info,
         "previous": str(prev) if prev else None,
-        "trained_models": len(occ), "architectures": len(groups),
-        "same_architecture_merged": len(occ) - len(groups), "kept_from_previous": kept,
+        "trained_models": len(occ),
+        "leftovers_skipped": sum(m.get("leftovers_skipped", 0) for m in runs_meta.values()),
+        "architectures": len(groups), "same_architecture_merged": len(occ) - len(groups),
+        "kept_from_previous": kept, "stat_folders_added_to_previous": added_to_previous,
         "carried_from_previous": len(carried), "exported_models": len(groups) + len(carried),
+        "stat_folders": sum(1 for _ in (tmp / "train").iterdir()),
         "runs": runs_meta,
     }
     (tmp / "export_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
